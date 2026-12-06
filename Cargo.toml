@@ -3,7 +3,7 @@ name = "dreamsborne-launcher"
 version = "0.2.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
-description = "Cross-platform native Rust/GPUI launcher for the Dreamsborne Minecraft: Java Edition community."
+description = "Unofficial cross-platform native Rust/GPUI launcher for the Dreamsborne community (Minecraft: Java Edition). Not approved by or associated with Mojang or Microsoft."
 publish = false
 
 [dependencies]

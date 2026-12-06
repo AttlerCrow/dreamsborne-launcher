@@ -1,6 +1,8 @@
 # Dreamsborne Launcher
 
-Cross-platform, native desktop launcher for the **Dreamsborne** Minecraft: Java Edition community, written in Rust with [GPUI](https://www.gpui.rs/).
+> **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.**
+
+Cross-platform, native desktop launcher for the **Dreamsborne** community (Minecraft: Java Edition), written in Rust with [GPUI](https://www.gpui.rs/).
 
 ## Overview
 
@@ -68,6 +70,10 @@ Keep your private `pack-spec.json` and Ed25519 private key **outside** this repo
 
 Upload only the new `blobs/<sha256>` files and then atomically replace `pack.json` on your HTTPS server (`rsync` / `scp`).
 
-## License
+## License & Compliance
 
-Licensed under **AGPL-3.0-or-later**. Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.
+Licensed under **AGPL-3.0-or-later**.
+
+**NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.**
+
+This project adheres to the [Minecraft Usage Guidelines](https://www.minecraft.net/en-us/usage-guidelines): it requires a legitimate, licensed Microsoft account owning Minecraft: Java Edition, never redistributes Mojang software or copyrighted game assets, and displays the required unofficial-product notice directly inside the application UI.

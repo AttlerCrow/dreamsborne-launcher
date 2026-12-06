@@ -606,29 +606,6 @@ fn button(id: impl Into<gpui::ElementId>, primary: bool) -> Stateful<Div> {
         .focus(|style| style.border_color(rgb(0xffffff)))
 }
 
-fn microsoft_mark() -> Div {
-    let square = |color| div().size(px(7.)).bg(rgb(color));
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(1.))
-        .flex_none()
-        .child(
-            div()
-                .flex()
-                .gap(px(1.))
-                .child(square(0xf05432))
-                .child(square(0x80b941)),
-        )
-        .child(
-            div()
-                .flex()
-                .gap(px(1.))
-                .child(square(0x24a9e0))
-                .child(square(0xffba0c)),
-        )
-}
-
 impl Launcher {
     fn status_badge(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let (label, dot) = match &self.ping {
@@ -696,17 +673,10 @@ impl Launcher {
             .flex_col()
             .p_5()
             .gap_4()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(microsoft_mark())
-                    .child(text(
-                        self.t("Cuenta de Microsoft", "Microsoft Account"),
-                        MUTED,
-                    )),
-            );
+            .child(caption(
+                self.t("AUTENTICACIÓN OFICIAL MICROSOFT", "OFFICIAL MICROSOFT AUTH"),
+                MUTED,
+            ));
         match &self.identity {
             Identity::SignedOut | Identity::Failed(_) => {
                 let failed = match &self.identity {
@@ -1394,6 +1364,12 @@ impl Render for Launcher {
                 Tab::Settings => self.settings_view(cx),
             })
             .child(self.play_bar(cx))
+            .child(
+                div().flex_none().flex().justify_center().child(caption(
+                    "NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.",
+                    MUTED,
+                )),
+            )
     }
 }
 
