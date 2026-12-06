@@ -1,9 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod account;
 mod files;
 mod game;
 mod pack;
+mod prism;
 mod settings;
 mod status;
 mod ui;

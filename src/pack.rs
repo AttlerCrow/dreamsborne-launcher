@@ -105,7 +105,6 @@ pub struct ExtraFile {
 
 #[derive(Clone, Debug)]
 pub struct InstalledPack {
-    pub mods_dir: PathBuf,
     pub resource_pack_zip: Option<PathBuf>,
 }
 
@@ -299,29 +298,22 @@ impl Pack {
         Ok(())
     }
 
+    /// Synchronizes mods, managed Resource Pack, shaders, and config files directly into a Prism
+    /// Launcher instance's `minecraft/` directory using the SHA-256 content-addressed cache.
     pub fn install(
         &self,
         root: &Path,
-        instance_dir: &Path,
+        minecraft_dir: &Path,
         settings: &Settings,
         force_repair: bool,
         progress: impl Fn(usize, usize, &str),
     ) -> Result<InstalledPack> {
         let active_mods = self.active_mods(settings);
-        let mut hash_input = Sha256::new();
-        hash_input.update(self.revision.to_le_bytes());
-        for m in &active_mods {
-            hash_input.update(m.name.as_bytes());
-            hash_input.update(b":");
-            hash_input.update(m.sha256.as_bytes());
-            hash_input.update(b"\n");
-        }
-        let mods_key = format!("{:x}", hash_input.finalize());
-        let mods_dir = root.join("packs").join(&mods_key[..24]).join("mods");
+        let mods_dir = minecraft_dir.join("mods");
         fs::create_dir_all(&mods_dir)?;
-        fs::create_dir_all(instance_dir)?;
+        fs::create_dir_all(minecraft_dir)?;
 
-        // Clean any obsolete JARs inside this mods directory.
+        // Clean any obsolete or disabled mod JARs in the Prism instance's mods folder.
         let expected_names: HashSet<_> = active_mods
             .iter()
             .map(|entry| entry.name.to_ascii_lowercase())
@@ -339,9 +331,7 @@ impl Pack {
         let agent = https();
         let origin = manifest_url().ok().flatten();
         let token = manifest_token();
-        let bearer = origin
-            .as_ref()
-            .zip(token.as_deref());
+        let bearer = origin.as_ref().zip(token.as_deref());
 
         let total = active_mods.len() + usize::from(self.resource_pack.is_some()) + self.files.len();
         let mut step = 0usize;
@@ -370,7 +360,7 @@ impl Pack {
             step += 1;
             progress(step, total, "Resource Pack");
             let rel = validate_relative_path(&rp.target, ALLOWED_RP_ROOTS)?;
-            let target = instance_dir.join(&rel);
+            let target = minecraft_dir.join(&rel);
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -394,7 +384,7 @@ impl Pack {
             step += 1;
             progress(step, total, &extra.path);
             let rel = validate_relative_path(&extra.path, ALLOWED_EXTRA_ROOTS)?;
-            let target = instance_dir.join(&rel);
+            let target = minecraft_dir.join(&rel);
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -434,17 +424,13 @@ impl Pack {
             }
         }
 
-        cleanup_obsolete_managed(root, instance_dir, &new_managed)?;
-        prune_old_pack_dirs(root, &mods_key[..24]);
+        cleanup_obsolete_managed(root, minecraft_dir, &new_managed)?;
 
         let mut marker = NamedTempFile::new_in(root)?;
         write!(marker, "{}", self.revision)?;
         marker.persist(root.join("installed-pack"))?;
 
-        Ok(InstalledPack {
-            mods_dir,
-            resource_pack_zip,
-        })
+        Ok(InstalledPack { resource_pack_zip })
     }
 }
 
@@ -500,7 +486,7 @@ fn file_matches(path: &Path, size: u64, sha256: &str) -> Result<bool> {
 
 fn cleanup_obsolete_managed(
     root: &Path,
-    instance_dir: &Path,
+    minecraft_dir: &Path,
     current: &BTreeSet<String>,
 ) -> Result<()> {
     let index_path = root.join(MANAGED_INDEX);
@@ -510,7 +496,7 @@ fn cleanup_obsolete_managed(
         .unwrap_or_default();
     for stale in previous.difference(current) {
         if let Ok(rel) = validate_relative_path(stale, ALLOWED_EXTRA_ROOTS) {
-            let target = instance_dir.join(rel);
+            let target = minecraft_dir.join(rel);
             if target.is_file() {
                 let _ = fs::remove_file(target);
             }
@@ -521,18 +507,6 @@ fn cleanup_obsolete_managed(
     tmp.as_file().sync_all()?;
     tmp.persist(index_path)?;
     Ok(())
-}
-
-fn prune_old_pack_dirs(root: &Path, keep_name: &str) {
-    let packs_dir = root.join("packs");
-    let Ok(entries) = fs::read_dir(&packs_dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if entry.file_name().to_str() != Some(keep_name) {
-            let _ = fs::remove_dir_all(entry.path());
-        }
-    }
 }
 
 #[cfg(test)]
@@ -616,10 +590,10 @@ mod tests {
     #[test]
     fn cleans_up_removed_managed_files_only() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let instance = dir.path().join("instance");
-        let old_managed = instance.join("shaderpacks/old.zip");
-        let keep_managed = instance.join("shaderpacks/new.zip");
-        let user_file = instance.join("config/options.json");
+        let mc_dir = dir.path().join("minecraft");
+        let old_managed = mc_dir.join("shaderpacks/old.zip");
+        let keep_managed = mc_dir.join("shaderpacks/new.zip");
+        let user_file = mc_dir.join("config/options.json");
         fs::create_dir_all(old_managed.parent().unwrap())?;
         fs::create_dir_all(user_file.parent().unwrap())?;
         fs::write(&old_managed, b"old")?;
@@ -632,7 +606,7 @@ mod tests {
         fs::write(dir.path().join(MANAGED_INDEX), serde_json::to_vec(&prev)?)?;
 
         let curr: BTreeSet<String> = ["shaderpacks/new.zip".into()].into_iter().collect();
-        cleanup_obsolete_managed(dir.path(), &instance, &curr)?;
+        cleanup_obsolete_managed(dir.path(), &mc_dir, &curr)?;
 
         assert!(!old_managed.exists());
         assert!(keep_managed.exists());

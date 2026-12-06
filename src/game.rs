@@ -1,32 +1,27 @@
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::Arc,
 };
 
-use anyhow::{Context, Result, bail, ensure};
-use crust_core::{
-    authenticator::Account,
-    foundation::events::Event,
-    launcher::{Launch, LaunchOptions, LoaderKind},
-};
+use anyhow::{Context, Result, ensure};
 
 use crate::{
-    account,
-    pack::{InstalledPack, Pack},
+    pack::Pack,
+    prism::{self, PrismInstallation},
     settings::Settings,
 };
 
 #[derive(Clone)]
 pub enum Progress {
     Working(String, Option<f32>),
-    Running,
 }
 
 type Report = Arc<dyn Fn(Progress) + Send + Sync>;
 
-const PROFILE: &str = "Dreamsborne";
+const DEFAULT_MINECRAFT: &str = "26.3";
+const DEFAULT_FABRIC: &str = "0.20.0";
+const INSTANCE_DISPLAY_NAME: &str = "Dreamsborne SMP";
 
 pub fn default_server() -> String {
     setting("DREAMSBORNE_SERVER", option_env!("DREAMSBORNE_SERVER"))
@@ -91,167 +86,103 @@ fn platform_data_dir() -> Result<PathBuf> {
         .join("dreamsborne-smp-launcher"))
 }
 
-pub fn instance_dir(root: &Path) -> PathBuf {
-    root.join("game").join("instances").join(PROFILE)
+pub fn latest_log_path(settings: &Settings) -> Option<PathBuf> {
+    prism::detect(
+        settings.prism_exe.as_deref(),
+        settings.prism_data_dir.as_deref(),
+    )
+    .map(|p| p.latest_log_path(&settings.prism_instance))
 }
 
-pub fn latest_log_path(root: &Path) -> PathBuf {
-    instance_dir(root).join("logs").join("latest.log")
+pub fn instance_folder(settings: &Settings) -> Option<PathBuf> {
+    prism::detect(
+        settings.prism_exe.as_deref(),
+        settings.prism_data_dir.as_deref(),
+    )
+    .map(|p| p.instance_dir(&settings.prism_instance))
 }
 
-pub fn runtime() -> Result<tokio::runtime::Runtime> {
-    Ok(tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?)
-}
-
-pub fn repair_pack(root: &Path, settings: &Settings, report: Report) -> Result<Pack> {
-    let (pack, _) = install_pack(root, settings, true, &report)?;
-    Ok(pack)
-}
-
-pub fn play(
-    root: &Path,
-    account: Account,
-    settings: Settings,
-    report: Report,
-) -> Result<(Account, Pack)> {
-    let runtime = runtime()?;
-    let account = account::renew(&account, &runtime)?;
-    let (pack, installed) = install_pack(root, &settings, false, &report)?;
-    let server = effective_server(Some(&pack));
-    ensure!(
-        !server.is_empty()
-            && server.len() <= 255
-            && server
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-:[]".contains(&byte)),
-        "Dirección de servidor inválida"
-    );
-    run_game(
-        root,
-        account.clone(),
-        &pack,
-        &installed,
-        &settings,
-        Some(&server),
-        runtime,
-        report,
-    )?;
-    Ok((account, pack))
-}
-
-fn install_pack(
+/// Synchronizes the signed pack (when configured) and updates Prism Launcher's instance metadata.
+pub fn sync_instance(
     root: &Path,
     settings: &Settings,
     force_repair: bool,
-    report: &Report,
-) -> Result<(Pack, InstalledPack)> {
-    report(Progress::Working("Consultando manifiesto del pack…".into(), None));
-    let pack = Pack::refresh(root)
-        .or_else(|_| Pack::cached(root))?
-        .context("No hay un manifiesto del pack disponible. Configura DREAMSBORNE_PACK_MANIFEST_URL o revisa tu conexión")?;
-    let instance = instance_dir(root);
-    let installed = pack.install(root, &instance, settings, force_repair, |index, total, name| {
-        let fraction = (total > 0).then(|| index as f32 / total as f32);
-        report(Progress::Working(
-            format!("Sincronizando ({index}/{total}) · {name}"),
-            fraction,
-        ));
-    })?;
-    Ok((pack, installed))
-}
-
-fn launch_options(
-    root: &Path,
-    pack: &Pack,
-    installed: &InstalledPack,
-    settings: &Settings,
-    server: Option<&str>,
-) -> LaunchOptions {
-    let mut options = LaunchOptions::new(root.join("game"), pack.minecraft.clone());
-    options.instance = Some(PROFILE.to_owned());
-    options.loader.kind = Some(LoaderKind::Fabric);
-    options.loader.build.clone_from(&pack.fabric);
-    options.loader.enable = true;
-    options.memory.min = settings.jvm_min_memory();
-    options.memory.max = settings.jvm_max_memory();
-    options.download_concurrency = 16;
-    options
-        .jvm_args
-        .push(format!("-Dfabric.modsFolder={}", installed.mods_dir.display()));
-    if let Some(rp_zip) = &installed.resource_pack_zip {
-        options
-            .jvm_args
-            .push(format!("-Ddreamsborne.packZip={}", rp_zip.display()));
-    }
-    if let Some(server) = server {
-        options
-            .game_args
-            .extend(["--quickPlayMultiplayer".to_owned(), server.to_owned()]);
-    }
-    options
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_game(
-    root: &Path,
-    account: Account,
-    pack: &Pack,
-    installed: &InstalledPack,
-    settings: &Settings,
-    server: Option<&str>,
-    runtime: tokio::runtime::Runtime,
     report: Report,
-) -> Result<()> {
-    let options = launch_options(root, pack, installed, settings, server);
-    let progress = report.clone();
-    let launch = Launch::new(options, account)?.with_events(Arc::new(move |event| match event {
-        Event::Check { checked, total, .. } => progress(Progress::Working(
-            format!("Verificando Minecraft · {checked}/{total}"),
-            (total > 0).then(|| checked as f32 / total as f32),
-        )),
-        Event::Progress {
-            downloaded, total, ..
-        } => progress(Progress::Working(
-            format!(
-                "Descargando Minecraft · {} / {} MB",
-                downloaded / 1_000_000,
-                total / 1_000_000
-            ),
-            (total > 0).then(|| downloaded as f32 / total as f32),
-        )),
-        _ => {}
-    }));
-    report(Progress::Working(
-        "Preparando Minecraft, Java y Fabric…".into(),
-        None,
-    ));
-    let prepared = runtime
-        .block_on(launch.prepare())
-        .context("No se pudo preparar Minecraft")?;
-    let plan = launch.plan(&prepared)?;
-    report(Progress::Working("Abriendo Minecraft…".into(), None));
+) -> Result<(PrismInstallation, Option<Pack>)> {
+    let prism = prism::require_prism(settings)?;
+    let instance_id = &settings.prism_instance;
+    let instance_dir = prism.instance_dir(instance_id);
+    let minecraft_dir = prism.minecraft_dir(instance_id);
 
-    let mut cmd = Command::new(&plan.java);
-    cmd.args(&plan.args)
-        .current_dir(&plan.working_dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    fs::create_dir_all(&plan.working_dir)?;
-    let mut child = cmd.spawn().context("No se pudo iniciar Java")?;
-    report(Progress::Running);
-    let status = child.wait()?;
-    if !status.success() {
-        bail!(
-            "Minecraft terminó con {status}. Revisa el último log desde Ajustes"
+    report(Progress::Working("Consultando actualizaciones del pack…".into(), None));
+    let pack = Pack::refresh(root).or_else(|_| Pack::cached(root))?;
+
+    let (mc_ver, fabric_ver, rp_zip) = if let Some(pack) = &pack {
+        let installed = pack.install(
+            root,
+            &minecraft_dir,
+            settings,
+            force_repair,
+            |index, total, name| {
+                let fraction = (total > 0).then(|| index as f32 / total as f32);
+                report(Progress::Working(
+                    format!("Sincronizando ({index}/{total}) · {name}"),
+                    fraction,
+                ));
+            },
+        )?;
+        (
+            pack.minecraft.as_str(),
+            pack.fabric.as_str(),
+            installed.resource_pack_zip,
+        )
+    } else {
+        let existing_rp = minecraft_dir.join("dreamsborne-pack/server-pack.zip");
+        (
+            DEFAULT_MINECRAFT,
+            DEFAULT_FABRIC,
+            existing_rp.is_file().then_some(existing_rp),
+        )
+    };
+
+    report(Progress::Working(
+        format!("Configurando instancia {instance_id} en Prism Launcher…"),
+        Some(1.0),
+    ));
+    prism::ensure_instance_files(
+        &instance_dir,
+        INSTANCE_DISPLAY_NAME,
+        mc_ver,
+        fabric_ver,
+        settings,
+        rp_zip.as_deref(),
+    )?;
+
+    Ok((prism, pack))
+}
+
+/// Syncs the Prism instance and immediately launches it (optionally joining the SMP server).
+pub fn play_via_prism(
+    root: &Path,
+    settings: &Settings,
+    report: Report,
+) -> Result<Option<Pack>> {
+    let (prism, pack) = sync_instance(root, settings, false, report.clone())?;
+    let server = settings.auto_connect.then(|| effective_server(pack.as_ref()));
+    if let Some(addr) = &server {
+        ensure!(
+            !addr.is_empty()
+                && addr.len() <= 255
+                && addr
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-:[]".contains(&byte)),
+            "Dirección de servidor inválida"
         );
     }
-    Ok(())
+    report(Progress::Working(
+        "Iniciando instancia en Prism Launcher…".into(),
+        None,
+    ));
+    prism.launch_instance(&settings.prism_instance, server.as_deref())?;
+    Ok(pack)
 }
