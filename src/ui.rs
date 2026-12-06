@@ -23,40 +23,38 @@ use crate::{
     update::{self, ReadyUpdate},
 };
 
-// Authentic dark-graphite + pixel-bevel game launcher palette.
-const BG_DEEP: u32 = 0x131313;
-const BG_MAIN: u32 = 0x1a1a1a;
-const BG_BAR: u32 = 0x222222;
-const BG_PANEL: u32 = 0x282828;
-const BG_HOVER: u32 = 0x333333;
-const BG_ACTIVE_ROW: u32 = 0x303030;
+// Sleek flat-pixel dark-graphite game launcher palette (hairline 1px highlights & dividers).
+const BG_DEEP: u32 = 0x141414;
+const BG_MAIN: u32 = 0x1c1c1c;
+const BG_BAR: u32 = 0x242424;
+const BG_PANEL: u32 = 0x292929;
+const BG_HOVER: u32 = 0x343434;
+const BG_ACTIVE_ROW: u32 = 0x313131;
 
-const PIXEL_OUTLINE: u32 = 0x0b0b0b;
-const BORDER: u32 = 0x3a3a3a;
-const BORDER_HOVER: u32 = 0xcfcfcf;
+const PIXEL_OUTLINE: u32 = 0x101010;
+const HAIRLINE_TOP: u32 = 0x3a3a3a;
+const HAIRLINE_HOVER: u32 = 0x565656;
 
-const STONE_FACE: u32 = 0x3c3c3c;
-const STONE_FACE_HOVER: u32 = 0x4d4d4d;
-const STONE_TOP: u32 = 0x5c5c5c;
-const STONE_BOTTOM: u32 = 0x222222;
+const STONE_FACE: u32 = 0x2c2c2c;
+const STONE_FACE_HOVER: u32 = 0x393939;
+const STONE_TOP: u32 = 0x3e3e3e;
+const STONE_BOTTOM: u32 = 0x161616;
 
 const GREEN_FACE: u32 = 0x3c8527;
-const GREEN_FACE_HOVER: u32 = 0x4aa331;
-const GREEN_TOP: u32 = 0x6ad14e;
-const GREEN_BOTTOM: u32 = 0x205214;
-const GREEN_BORDER_HOVER: u32 = 0x9cf584;
+const GREEN_FACE_HOVER: u32 = 0x489e30;
+const GREEN_TOP: u32 = 0x62c249;
+const GREEN_BOTTOM: u32 = 0x215215;
+const GREEN_BORDER_HOVER: u32 = 0x86e06e;
 
-const RED_FACE: u32 = 0x9e2b2b;
-const RED_FACE_HOVER: u32 = 0xbf3737;
-const RED_TOP: u32 = 0xd95b5b;
-const RED_BOTTOM: u32 = 0x5c1717;
-const RED_BORDER_HOVER: u32 = 0xf58c8c;
-const RED_TEXT_SHADOW: u32 = 0x400f0f;
+const RED_FACE: u32 = 0x6b2525;
+const RED_FACE_HOVER: u32 = 0x852d2d;
+const RED_TOP: u32 = 0x9c3c3c;
+const RED_BOTTOM: u32 = 0x381212;
+const RED_BORDER_HOVER: u32 = 0xd96666;
 
-const TEXT: u32 = 0xf4f4f4;
-const TEXT_SHADOW: u32 = 0x141414;
-const GREEN_TEXT_SHADOW: u32 = 0x183d0e;
-const MUTED: u32 = 0xababab;
+const TEXT: u32 = 0xf2f2f2;
+const GREEN_TEXT_SHADOW: u32 = 0x193f0f;
+const MUTED: u32 = 0xa8a8a8;
 const SUBTLE: u32 = 0x737373;
 
 const ONLINE_DOT: u32 = 0x52cc4b;
@@ -700,10 +698,10 @@ fn pixel_badge(text: &'static str, bg_color: u32) -> Div {
 
 fn pixel_panel() -> Div {
     div()
-        .border_2()
+        .border_1()
         .border_color(rgb(PIXEL_OUTLINE))
         .bg(rgb(BG_PANEL))
-        .child(div().h(px(2.)).w_full().bg(rgb(0x363636)))
+        .child(div().h(px(1.)).w_full().bg(rgb(HAIRLINE_TOP)))
 }
 
 fn pixel_box_body() -> Div {
@@ -766,23 +764,21 @@ fn shadow_text(
         )
 }
 
-/// Authentic 3-layer pixel-art beveled button:
-/// 2px black outer frame, 2px top bright bevel, 3px bottom shadow bevel, sharp 0px corners,
-/// and crisp pixel outline + face brighten on hover.
+/// Sleek minimalist flat-pixel button: crisp 1px outer divider, 1px hairline top highlight,
+/// 1px bottom shade, sharp 0px corners, and clean hover lift.
 fn pixel_button(
     id: impl Into<gpui::ElementId>,
     text: impl Into<SharedString>,
     tone: ButtonTone,
     icon: Option<&'static str>,
 ) -> Stateful<Div> {
-    let (face, hover_face, top, bottom, hover_border, shadow) = match tone {
+    let (face, hover_face, top, bottom, hover_border) = match tone {
         ButtonTone::Green => (
             GREEN_FACE,
             GREEN_FACE_HOVER,
             GREEN_TOP,
             GREEN_BOTTOM,
             GREEN_BORDER_HOVER,
-            GREEN_TEXT_SHADOW,
         ),
         ButtonTone::Danger => (
             RED_FACE,
@@ -790,15 +786,13 @@ fn pixel_button(
             RED_TOP,
             RED_BOTTOM,
             RED_BORDER_HOVER,
-            RED_TEXT_SHADOW,
         ),
         ButtonTone::Stone => (
             STONE_FACE,
             STONE_FACE_HOVER,
             STONE_TOP,
             STONE_BOTTOM,
-            BORDER_HOVER,
-            TEXT_SHADOW,
+            HAIRLINE_HOVER,
         ),
     };
     let text_str: SharedString = text.into();
@@ -807,14 +801,14 @@ fn pixel_button(
         .id(id)
         .tab_index(0)
         .cursor_pointer()
-        .border_2()
+        .border_1()
         .border_color(rgb(PIXEL_OUTLINE))
         .bg(rgb(face))
         .hover(move |s| s.bg(rgb(hover_face)).border_color(rgb(hover_border)))
-        .focus(|s| s.border_color(rgb(0xffffff)))
+        .focus(|s| s.border_color(rgb(0xd8d8d8)))
         .flex()
         .flex_col()
-        .child(div().h(px(2.)).w_full().bg(rgb(top)))
+        .child(div().h(px(1.)).w_full().bg(rgb(top)))
         .child(
             div()
                 .px_3()
@@ -824,22 +818,28 @@ fn pixel_button(
                 .items_center()
                 .justify_center()
                 .gap_2()
-                .when_some(icon, |row, asset| row.child(pixel_icon(asset, 16.)))
-                .child(shadow_text(text_str, 13., TEXT, shadow, 1.)),
+                .when_some(icon, |row, asset| row.child(pixel_icon(asset, 15.)))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(TEXT))
+                        .child(text_str),
+                ),
         )
-        .child(div().h(px(3.)).w_full().bg(rgb(bottom)))
+        .child(div().h(px(1.)).w_full().bg(rgb(bottom)))
 }
 
-/// Chunky signature pixel-art PLAY button (black 2px outer border, 3px top highlight,
-/// 4px bottom bevel shadow, crisp pixel drop-shadow text, and bright emerald hover frame).
+/// Clean signature emerald PLAY button: crisp 1px pixel outline, 2px top highlight,
+/// 3px bottom bevel shadow, crisp drop-shadow text, and calm emerald hover lift.
 fn pixel_play_button(id: &'static str, text: &'static str, enabled: bool) -> Stateful<Div> {
     if enabled {
         div()
             .id(id)
             .tab_index(0)
             .cursor_pointer()
-            .min_w(px(228.))
-            .border_2()
+            .min_w(px(224.))
+            .border_1()
             .border_color(rgb(PIXEL_OUTLINE))
             .bg(rgb(GREEN_FACE))
             .hover(|s| {
@@ -849,43 +849,40 @@ fn pixel_play_button(id: &'static str, text: &'static str, enabled: bool) -> Sta
             .focus(|s| s.border_color(rgb(0xffffff)))
             .flex()
             .flex_col()
-            .child(div().h(px(3.)).w_full().bg(rgb(GREEN_TOP)))
+            .child(div().h(px(2.)).w_full().bg(rgb(GREEN_TOP)))
+            .child(
+                div()
+                    .h(px(38.))
+                    .px_6()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(shadow_text(text, 16., 0xffffff, GREEN_TEXT_SHADOW, 1.)),
+            )
+            .child(div().h(px(3.)).w_full().bg(rgb(GREEN_BOTTOM)))
+    } else {
+        div()
+            .id(id)
+            .min_w(px(224.))
+            .border_1()
+            .border_color(rgb(PIXEL_OUTLINE))
+            .bg(rgb(0x2a2a2a))
+            .flex()
+            .flex_col()
+            .child(div().h(px(1.)).w_full().bg(rgb(HAIRLINE_TOP)))
             .child(
                 div()
                     .h(px(40.))
                     .px_6()
-                    .border_l_2()
-                    .border_r_2()
-                    .border_color(rgba(0x6ad14e44))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(shadow_text(text, 17., 0xffffff, GREEN_TEXT_SHADOW, 2.)),
-            )
-            .child(div().h(px(4.)).w_full().bg(rgb(GREEN_BOTTOM)))
-    } else {
-        div()
-            .id(id)
-            .min_w(px(228.))
-            .border_2()
-            .border_color(rgb(PIXEL_OUTLINE))
-            .bg(rgb(0x2d2d2d))
-            .flex()
-            .flex_col()
-            .child(div().h(px(2.)).w_full().bg(rgb(0x3d3d3d)))
-            .child(
-                div()
-                    .h(px(41.))
-                    .px_6()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(15.))
+                    .text_size(px(14.))
                     .font_weight(FontWeight::BOLD)
                     .text_color(rgb(SUBTLE))
                     .child(text),
             )
-            .child(div().h(px(4.)).w_full().bg(rgb(0x1b1b1b)))
+            .child(div().h(px(2.)).w_full().bg(rgb(0x181818)))
     }
 }
 
@@ -936,60 +933,64 @@ fn sidebar_row(
         .id(id)
         .when(!dimmed, |el| el.cursor_pointer())
         .w_full()
-        .h(px(52.))
-        .pr_3()
-        .flex()
-        .items_center()
-        .gap_3()
         .bg(if active {
             rgb(BG_ACTIVE_ROW)
         } else {
-            rgba(0x00000000)
+            rgb(BG_BAR)
         })
-        .border_b_2()
-        .border_color(rgb(0x161616))
-        .when(!dimmed && !active, |el| {
-            el.hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(BORDER)))
-        })
+        .border_b_1()
+        .border_color(rgb(PIXEL_OUTLINE))
+        .when(!dimmed && !active, |el| el.hover(|s| s.bg(rgb(BG_HOVER))))
+        .flex()
+        .flex_col()
+        .child(div().h(px(1.)).w_full().bg(rgb(if active {
+            HAIRLINE_HOVER
+        } else {
+            HAIRLINE_TOP
+        })))
         .child(
             div()
-                .w(px(4.))
-                .h_full()
-                .bg(if active {
-                    rgb(ONLINE_DOT)
-                } else {
-                    rgba(0x00000000)
-                }),
-        )
-        .child(
-            div()
-                .when(dimmed, |el| el.opacity(0.45))
-                .child(pixel_icon(icon_asset, 24.)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
+                .h(px(50.))
+                .pr_3()
                 .flex()
-                .flex_col()
+                .items_center()
+                .gap_3()
                 .child(
                     div()
-                        .text_sm()
-                        .font_weight(if active {
-                            FontWeight::BOLD
+                        .w(px(3.))
+                        .h_full()
+                        .bg(if active {
+                            rgb(ONLINE_DOT)
                         } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(rgb(if dimmed {
-                            SUBTLE
-                        } else if active {
-                            TEXT
-                        } else {
-                            0xd8d8d8
-                        }))
-                        .child(title.into()),
+                            rgba(0x00000000)
+                        }),
                 )
-                .when_some(subtitle, |col, sub| col.child(caption(sub, SUBTLE))),
+                .child(
+                    div()
+                        .when(dimmed, |el| el.opacity(0.45))
+                        .child(pixel_icon(icon_asset, 22.)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(if dimmed {
+                                    SUBTLE
+                                } else if active {
+                                    TEXT
+                                } else {
+                                    0xdadada
+                                }))
+                                .child(title.into()),
+                        )
+                        .when_some(subtitle, |col, sub| col.child(caption(sub, SUBTLE))),
+                ),
         )
 }
 
@@ -1003,40 +1004,46 @@ fn sidebar_footer_row(
         .id(id)
         .cursor_pointer()
         .w_full()
-        .h(px(42.))
-        .pr_3()
-        .flex()
-        .items_center()
-        .gap_3()
         .bg(if active {
             rgb(BG_ACTIVE_ROW)
         } else {
-            rgba(0x00000000)
+            rgb(BG_BAR)
         })
-        .border_t_2()
-        .border_color(rgb(0x161616))
+        .border_t_1()
+        .border_color(rgb(PIXEL_OUTLINE))
         .when(!active, |el| el.hover(|s| s.bg(rgb(BG_HOVER))))
+        .flex()
+        .flex_col()
+        .child(div().h(px(1.)).w_full().bg(rgb(if active {
+            HAIRLINE_HOVER
+        } else {
+            HAIRLINE_TOP
+        })))
         .child(
             div()
-                .w(px(4.))
-                .h_full()
-                .bg(if active {
-                    rgb(ONLINE_DOT)
-                } else {
-                    rgba(0x00000000)
-                }),
-        )
-        .child(pixel_icon(icon_asset, 18.))
-        .child(
-            div()
-                .text_sm()
-                .font_weight(if active {
-                    FontWeight::BOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(rgb(if active { TEXT } else { MUTED }))
-                .child(text),
+                .h(px(40.))
+                .pr_3()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .w(px(3.))
+                        .h_full()
+                        .bg(if active {
+                            rgb(ONLINE_DOT)
+                        } else {
+                            rgba(0x00000000)
+                        }),
+                )
+                .child(pixel_icon(icon_asset, 18.))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(if active { TEXT } else { 0xd8d8d8 }))
+                        .child(text),
+                ),
         )
 }
 
@@ -1162,7 +1169,7 @@ impl Launcher {
                         sidebar_footer_row(
                             "side-news",
                             "icons/news.png",
-                            self.t("Novedades", "Patch Notes"),
+                            self.t("NOVEDADES", "PATCH NOTES"),
                             self.page == Page::News,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1174,7 +1181,7 @@ impl Launcher {
                         sidebar_footer_row(
                             "side-settings",
                             "icons/settings.png",
-                            self.t("Ajustes", "Settings"),
+                            self.t("AJUSTES", "SETTINGS"),
                             self.page == Page::Settings,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1187,7 +1194,7 @@ impl Launcher {
                         sidebar_footer_row(
                             "side-folder",
                             "icons/folder.png",
-                            self.t("Carpeta", "Folder"),
+                            self.t("CARPETA", "FOLDER"),
                             false,
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.show_instance_folder(cx))),
@@ -1309,10 +1316,10 @@ impl Launcher {
                             .gap_2()
                             .px_2()
                             .py_1()
-                            .border_2()
+                            .border_1()
                             .border_color(rgb(PIXEL_OUTLINE))
                             .bg(rgb(0x1b1b1b))
-                            .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(BORDER_HOVER)))
+                            .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(HAIRLINE_HOVER)))
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_ping(cx)))
                             .child(pixel_dot(ping_color))
                             .child(caption(ping_text, TEXT)),
@@ -1474,9 +1481,9 @@ impl Launcher {
             .px_3()
             .py_2()
             .bg(rgb(0x181818))
-            .border_2()
+            .border_1()
             .border_color(rgb(PIXEL_OUTLINE))
-            .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(BORDER_HOVER)))
+            .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(HAIRLINE_HOVER)))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.page = Page::Settings;
                 this.confirm_uninstall = false;
@@ -1619,17 +1626,17 @@ impl Launcher {
                     .cursor_pointer()
                     .flex_1()
                     .min_w_0()
-                    .border_2()
+                    .border_1()
                     .border_color(rgb(PIXEL_OUTLINE))
                     .bg(rgb(BG_PANEL))
-                    .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(BORDER_HOVER)))
+                    .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(HAIRLINE_HOVER)))
                     .flex()
                     .flex_col()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.page = Page::Installation;
                         cx.notify();
                     }))
-                    .child(div().h(px(2.)).w_full().bg(rgb(0x3c3c3c)))
+                    .child(div().h(px(1.)).w_full().bg(rgb(HAIRLINE_TOP)))
                     .child(
                         div()
                             .p_4()
@@ -1661,17 +1668,17 @@ impl Launcher {
                     .cursor_pointer()
                     .flex_1()
                     .min_w_0()
-                    .border_2()
+                    .border_1()
                     .border_color(rgb(PIXEL_OUTLINE))
                     .bg(rgb(BG_PANEL))
-                    .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(BORDER_HOVER)))
+                    .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(HAIRLINE_HOVER)))
                     .flex()
                     .flex_col()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.page = Page::News;
                         cx.notify();
                     }))
-                    .child(div().h(px(2.)).w_full().bg(rgb(0x3c3c3c)))
+                    .child(div().h(px(1.)).w_full().bg(rgb(HAIRLINE_TOP)))
                     .child(
                         div()
                             .p_4()
@@ -1972,7 +1979,7 @@ impl Launcher {
                     .id(row_id)
                     .cursor_pointer()
                     .bg(rgb(if is_active { BG_ACTIVE_ROW } else { BG_MAIN }))
-                    .border_2()
+                    .border_1()
                     .border_color(rgb(if is_active {
                         ONLINE_DOT
                     } else {
@@ -1983,7 +1990,7 @@ impl Launcher {
                             .border_color(rgb(if is_active {
                                 GREEN_BORDER_HOVER
                             } else {
-                                BORDER_HOVER
+                                HAIRLINE_HOVER
                             }))
                     })
                     .tooltip(move |_, cx| cx.new(|_| Tooltip(path_tip.clone())).into())
