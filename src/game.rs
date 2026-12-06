@@ -33,7 +33,7 @@ const INSTANCE_DISPLAY_NAME: &str = "Dreamsborne SMP";
 
 pub fn default_server() -> String {
     setting("DREAMSBORNE_SERVER", option_env!("DREAMSBORNE_SERVER"))
-        .unwrap_or_else(|| "127.0.0.1:25810".to_owned())
+        .unwrap_or_else(|| "127.0.0.1:25565".to_owned())
 }
 
 pub fn effective_server(pack: Option<&Pack>) -> String {
