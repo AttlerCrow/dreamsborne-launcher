@@ -1,0 +1,9 @@
+/target
+/dist/
+*.pem
+*.key
+pack-spec*.json
+dev-pack.json
+.env
+.DS_Store
+Thumbs.db
