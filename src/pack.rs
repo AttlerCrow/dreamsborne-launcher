@@ -376,6 +376,9 @@ impl Pack {
                 force_repair,
             )
             .context("No se pudo instalar el Resource Pack")?;
+            // Clear any staged pending pack left by an in-game cache mirror so startup loads
+            // the launcher-verified ZIP directly.
+            let _ = fs::remove_file(target.with_file_name("server-pack.pending.zip"));
             new_managed.insert(rp.target.clone());
             resource_pack_zip = Some(target);
         }
@@ -432,6 +435,29 @@ impl Pack {
 
         Ok(InstalledPack { resource_pack_zip })
     }
+}
+
+/// Atomically writes `<minecraft_dir>/dreamsborne-pack/client-state.json` so `dreams-core`
+/// advertises the exact launcher version and signed pack revision to the server during Configuration.
+pub fn write_client_state(
+    minecraft_dir: &Path,
+    launcher_version: &str,
+    pack_revision: u64,
+    pack_sha1: Option<&str>,
+) -> Result<()> {
+    let dir = minecraft_dir.join("dreamsborne-pack");
+    fs::create_dir_all(&dir)?;
+    let state = serde_json::json!({
+        "launcher_version": launcher_version,
+        "pack_revision": pack_revision,
+        "pack_sha1": pack_sha1.unwrap_or(""),
+    });
+    let bytes = serde_json::to_vec_pretty(&state)?;
+    let mut tmp = NamedTempFile::new_in(&dir)?;
+    tmp.write_all(&bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(dir.join("client-state.json"))?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -611,6 +637,20 @@ mod tests {
         assert!(!old_managed.exists());
         assert!(keep_managed.exists());
         assert!(user_file.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn writes_client_state_json_for_server_version_gate() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mc_dir = dir.path().join("minecraft");
+        let sha1 = "0be3ac0ff89ebe989f4ea0da148700bfb910d6a0";
+        write_client_state(&mc_dir, "0.2.0", 7, Some(sha1))?;
+        let raw = fs::read_to_string(mc_dir.join("dreamsborne-pack/client-state.json"))?;
+        let val: serde_json::Value = serde_json::from_str(&raw)?;
+        assert_eq!(val["launcher_version"], "0.2.0");
+        assert_eq!(val["pack_revision"], 7);
+        assert_eq!(val["pack_sha1"], sha1);
         Ok(())
     }
 }

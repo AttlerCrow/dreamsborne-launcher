@@ -133,9 +133,17 @@ pub fn sync_instance(
         "Consultando actualizaciones del pack…".into(),
         None,
     ));
-    let pack = Pack::refresh(root).or_else(|_| Pack::cached(root))?;
+    // When a signed pack manifest URL is configured, never fall back silently to stale cached
+    // mods/RP: require a verified refresh so outdated clients cannot launch into the game.
+    let pack = if Pack::updates_enabled() {
+        Pack::refresh(root).context(
+            "No se pudo verificar la última versión de los mods/pack. Revisa tu conexión e intenta de nuevo",
+        )?
+    } else {
+        Pack::refresh(root).or_else(|_| Pack::cached(root))?
+    };
 
-    let (mc_ver, fabric_ver, rp_zip) = if let Some(pack) = &pack {
+    let (mc_ver, fabric_ver, rp_zip, pack_revision, pack_sha1) = if let Some(pack) = &pack {
         let installed = pack.install(
             root,
             &minecraft_dir,
@@ -153,6 +161,8 @@ pub fn sync_instance(
             pack.minecraft.as_str(),
             pack.fabric.as_str(),
             installed.resource_pack_zip,
+            pack.revision,
+            pack.resource_pack.as_ref().map(|rp| rp.sha1.as_str()),
         )
     } else {
         let existing_rp = minecraft_dir.join("dreamsborne-pack/server-pack.zip");
@@ -160,8 +170,17 @@ pub fn sync_instance(
             DEFAULT_MINECRAFT,
             DEFAULT_FABRIC,
             existing_rp.is_file().then_some(existing_rp),
+            0,
+            None,
         )
     };
+
+    crate::pack::write_client_state(
+        &minecraft_dir,
+        env!("CARGO_PKG_VERSION"),
+        pack_revision,
+        pack_sha1,
+    )?;
 
     let server_addr = effective_server(pack.as_ref());
     validate_server_addr(&server_addr)?;

@@ -324,6 +324,17 @@ impl Launcher {
     }
 
     fn play(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.updates, Updates::Ready(_)) {
+            self.apply_update(cx);
+            return;
+        }
+        if matches!(self.updates, Updates::Checking | Updates::Applying) {
+            return;
+        }
+        if update::enabled() && matches!(self.updates, Updates::Failed(_)) {
+            self.check_updates(cx);
+            return;
+        }
         let Some(active) = self.active_launcher() else {
             let _ = open::that_detached(PRISM_DOWNLOAD_URL);
             return;
@@ -834,7 +845,12 @@ fn pixel_button(
 
 /// Clean signature emerald PLAY button: crisp 1px pixel outline, 2px top highlight,
 /// 3px bottom bevel shadow, crisp drop-shadow text, and calm emerald hover lift.
-fn pixel_play_button(id: &'static str, text: &'static str, enabled: bool) -> Stateful<Div> {
+fn pixel_play_button(
+    id: &'static str,
+    text: impl Into<SharedString>,
+    enabled: bool,
+) -> Stateful<Div> {
+    let text: SharedString = text.into();
     if enabled {
         div()
             .id(id)
@@ -1433,10 +1449,47 @@ impl Launcher {
             .as_ref()
             .is_some_and(|pack| pack.needs_update(&self.root));
 
+        let launcher_update_version = match &self.updates {
+            Updates::Ready(update) => Some(update.version().to_string()),
+            _ => None,
+        };
+        let launcher_check_pending = matches!(self.updates, Updates::Checking | Updates::Applying);
+        let launcher_check_failed = update::enabled() && matches!(self.updates, Updates::Failed(_));
+
         let (status_line, status_color, fraction) = match &self.session {
             Session::Working(line, fraction) => (line.clone(), TEXT, *fraction),
             Session::Failed(line) => (line.clone(), ERROR, None),
             Session::Notice(line) => (line.clone(), ONLINE_DOT, None),
+            Session::Idle if launcher_update_version.is_some() => (
+                format!(
+                    "{} v{}",
+                    self.t(
+                        "Actualización obligatoria del launcher disponible:",
+                        "Mandatory launcher update required:",
+                    ),
+                    launcher_update_version.as_deref().unwrap_or_default(),
+                ),
+                WARN,
+                None,
+            ),
+            Session::Idle if launcher_check_pending => (
+                self.t(
+                    "Verificando versión del launcher…",
+                    "Checking launcher version…",
+                )
+                .to_owned(),
+                MUTED,
+                None,
+            ),
+            Session::Idle if launcher_check_failed => (
+                self.t(
+                    "No se pudo verificar si el launcher está actualizado. Reintenta antes de jugar.",
+                    "Could not verify launcher version. Retry before playing.",
+                )
+                .to_owned(),
+                ERROR,
+                None,
+            ),
             Session::Idle if active.is_none() => (
                 self.t(
                     "Instala Prism (Recomendado), Minecraft Launcher o CurseForge",
@@ -1457,16 +1510,29 @@ impl Launcher {
         };
 
         let (cta_label, cta_enabled) = match self.session {
-            Session::Working(..) => (self.t("ACTUALIZANDO…", "UPDATING…"), false),
-            _ if active.is_none() => (self.t("INSTALAR PRISM", "INSTALL PRISM"), true),
+            Session::Working(..) => (self.t("ACTUALIZANDO…", "UPDATING…").to_owned(), false),
+            _ if launcher_check_pending => (self.t("VERIFICANDO…", "CHECKING…").to_owned(), false),
+            _ if launcher_update_version.is_some() => (
+                format!(
+                    "{} v{}",
+                    self.t("ACTUALIZAR LAUNCHER", "UPDATE LAUNCHER"),
+                    launcher_update_version.as_deref().unwrap_or_default(),
+                ),
+                true,
+            ),
+            _ if launcher_check_failed => (
+                self.t("REINTENTAR UPDATE", "RETRY UPDATE").to_owned(),
+                true,
+            ),
+            _ if active.is_none() => (self.t("INSTALAR PRISM", "INSTALL PRISM").to_owned(), true),
             _ if active.is_some_and(|k| !k.supports_direct_launch()) && needs_update => {
-                (self.t("ACTUALIZAR Y ABRIR", "UPDATE & OPEN"), true)
+                (self.t("ACTUALIZAR Y ABRIR", "UPDATE & OPEN").to_owned(), true)
             }
             _ if active.is_some_and(|k| !k.supports_direct_launch()) => {
-                (self.t("SINCRONIZAR Y ABRIR", "SYNC & OPEN"), true)
+                (self.t("SINCRONIZAR Y ABRIR", "SYNC & OPEN").to_owned(), true)
             }
-            _ if needs_update => (self.t("ACTUALIZAR Y JUGAR", "UPDATE & PLAY"), true),
-            _ => (self.t("JUGAR", "PLAY"), true),
+            _ if needs_update => (self.t("ACTUALIZAR Y JUGAR", "UPDATE & PLAY").to_owned(), true),
+            _ => (self.t("JUGAR", "PLAY").to_owned(), true),
         };
 
         let cta = pixel_play_button("play-cta", cta_label, cta_enabled).when(cta_enabled, |btn| {
