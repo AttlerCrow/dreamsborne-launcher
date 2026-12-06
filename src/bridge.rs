@@ -7,8 +7,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use base64::Engine as _;
 use serde_json::{Map, Value, json};
 use tempfile::NamedTempFile;
+
+const OFFICIAL_ICON_PNG: &[u8] = include_bytes!("../assets/icon-128.png");
 
 use crate::{
     files::{get_response, https, https_url},
@@ -898,12 +901,17 @@ fn upsert_official_profile(
         .map(str::to_owned)
         .unwrap_or_else(|| now_iso.to_owned());
 
+    let icon_data_uri = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(OFFICIAL_ICON_PNG)
+    );
+
     profiles.insert(
         OFFICIAL_PROFILE_KEY.to_owned(),
         json!({
             "created": created,
             "gameDir": game_dir.to_string_lossy(),
-            "icon": "Grass",
+            "icon": icon_data_uri,
             "javaArgs": java_args,
             "lastUsed": now_iso,
             "lastVersionId": version_id,
@@ -1323,6 +1331,12 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(dot_mc.join("launcher_profiles.json"))?)?;
         assert!(parsed["profiles"]["vanilla-user"].is_object());
         assert_eq!(parsed["profiles"][OFFICIAL_PROFILE_KEY]["name"], "Dreamsborne SMP");
+        assert!(
+            parsed["profiles"][OFFICIAL_PROFILE_KEY]["icon"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("data:image/png;base64,")
+        );
         assert!(
             parsed["profiles"][OFFICIAL_PROFILE_KEY]["javaArgs"]
                 .as_str()

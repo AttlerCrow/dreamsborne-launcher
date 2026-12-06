@@ -1040,6 +1040,7 @@ dependencies = [
  "async-channel",
  "base64 0.22.1",
  "ed25519-dalek",
+ "embed-resource",
  "gpui-pre",
  "gpui-pre-platform",
  "open",

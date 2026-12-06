@@ -13,7 +13,10 @@ use tempfile::NamedTempFile;
 use crate::settings::{Settings, is_safe_instance_id};
 
 pub const DEFAULT_INSTANCE_ID: &str = "Dreamsborne-SMP";
+pub const PRISM_ICON_KEY: &str = "dreamsborne";
 pub const PRISM_DOWNLOAD_URL: &str = "https://prismlauncher.org/download/";
+
+const INSTANCE_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PrismExecutable {
@@ -47,6 +50,22 @@ impl PrismInstallation {
 
     pub fn instance_exists(&self, instance_id: &str) -> bool {
         self.instance_dir(instance_id).join("instance.cfg").is_file()
+    }
+
+    /// Installs the official Dreamsborne `DB` icon into Prism Launcher's `icons/` directory so the
+    /// managed instance shows our branded icon instead of Prism's default block.
+    pub fn ensure_instance_icon(&self) -> Result<()> {
+        let icons_dir = self.data_dir.join("icons");
+        fs::create_dir_all(&icons_dir)?;
+        let dst = icons_dir.join(format!("{PRISM_ICON_KEY}.png"));
+        if fs::read(&dst).is_ok_and(|existing| existing == INSTANCE_ICON_PNG) {
+            return Ok(());
+        }
+        let mut tmp = NamedTempFile::new_in(&icons_dir)?;
+        tmp.write_all(INSTANCE_ICON_PNG)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(&dst)?;
+        Ok(())
     }
 
     pub fn display_path(&self) -> String {
@@ -365,9 +384,15 @@ fn update_instance_cfg(
 
     let output = if cfg_path.is_file() {
         let existing = fs::read_to_string(&cfg_path)?;
+        if existing
+            .lines()
+            .any(|line| line.trim().eq_ignore_ascii_case("iconKey=default"))
+        {
+            managed.insert("iconKey", PRISM_ICON_KEY.to_owned());
+        }
         merge_ini_general(&existing, &managed)
     } else {
-        managed.insert("iconKey", "default".to_owned());
+        managed.insert("iconKey", PRISM_ICON_KEY.to_owned());
         managed.insert("AutomaticJava", "true".to_owned());
         let mut lines = vec!["[General]".to_owned()];
         for (k, v) in managed {
@@ -468,6 +493,7 @@ mod tests {
         let mut cfg = fs::read_to_string(inst.join("instance.cfg"))?;
         assert!(cfg.contains("MaxMemAlloc=6144"));
         assert!(cfg.contains("AutomaticJava=true"));
+        assert!(cfg.contains(&format!("iconKey={PRISM_ICON_KEY}")));
         assert!(cfg.contains("-Ddreamsborne.packZip="));
         assert!(cfg.contains("-Ddreamsborne.server=play.dreamsborne.example:25565"));
 

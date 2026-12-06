@@ -177,6 +177,7 @@ pub fn sync_instance(
                 .prism
                 .as_ref()
                 .context("Prism Launcher no disponible")?;
+            let _ = prism.ensure_instance_icon();
             prism::ensure_instance_files(
                 &prism.instance_dir(instance_id),
                 INSTANCE_DISPLAY_NAME,
