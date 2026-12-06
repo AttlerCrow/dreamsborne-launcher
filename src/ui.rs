@@ -1,12 +1,15 @@
 use std::{
+    borrow::Cow,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
+use anyhow::Result;
 use gpui::{
-    App, Context, Div, FontWeight, ObjectFit, Render, SharedString, Stateful, StyledImage, Window,
-    div, img, linear_color_stop, linear_gradient, prelude::*, px, relative, rgb, rgba,
+    App, AssetSource, Context, Div, FontWeight, ObjectFit, Render, SharedString, Stateful,
+    StyledImage, Window, div, img, linear_color_stop, linear_gradient, prelude::*, px, relative,
+    rgb, rgba,
 };
 
 use crate::{
@@ -18,27 +21,38 @@ use crate::{
     update::{self, ReadyUpdate},
 };
 
-// Sober neutral dark-graphite palette inspired by classic desktop game launchers.
-const BG_DEEP: u32 = 0x141414;
-const BG_MAIN: u32 = 0x181818;
-const BG_BAR: u32 = 0x202020;
-const BG_PANEL: u32 = 0x252525;
-const BG_HOVER: u32 = 0x2f2f2f;
-const BG_ACTIVE_ROW: u32 = 0x2d2d2d;
-const BORDER: u32 = 0x353535;
-const BORDER_SUBTLE: u32 = 0x2a2a2a;
+// Authentic dark-graphite + pixel-bevel game launcher palette.
+const BG_DEEP: u32 = 0x131313;
+const BG_MAIN: u32 = 0x1a1a1a;
+const BG_BAR: u32 = 0x222222;
+const BG_PANEL: u32 = 0x282828;
+const BG_HOVER: u32 = 0x333333;
+const BG_ACTIVE_ROW: u32 = 0x303030;
 
-const TEXT: u32 = 0xf2f2f2;
-const MUTED: u32 = 0xa8a8a8;
-const SUBTLE: u32 = 0x707070;
+const PIXEL_OUTLINE: u32 = 0x0b0b0b;
+const BORDER: u32 = 0x3a3a3a;
+const BORDER_HOVER: u32 = 0xcfcfcf;
 
-const ACCENT: u32 = 0x2f8a42;
-const ACCENT_HOVER: u32 = 0x39a24f;
-const ACCENT_TOP: u32 = 0x52bd68;
-const ACCENT_BOTTOM: u32 = 0x1e5c2b;
-const ONLINE_DOT: u32 = 0x45c460;
-const WARN: u32 = 0xdba03b;
-const ERROR: u32 = 0xe05d5d;
+const STONE_FACE: u32 = 0x3c3c3c;
+const STONE_FACE_HOVER: u32 = 0x4d4d4d;
+const STONE_TOP: u32 = 0x5c5c5c;
+const STONE_BOTTOM: u32 = 0x222222;
+
+const GREEN_FACE: u32 = 0x3c8527;
+const GREEN_FACE_HOVER: u32 = 0x4aa331;
+const GREEN_TOP: u32 = 0x6ad14e;
+const GREEN_BOTTOM: u32 = 0x205214;
+const GREEN_BORDER_HOVER: u32 = 0x9cf584;
+
+const TEXT: u32 = 0xf4f4f4;
+const TEXT_SHADOW: u32 = 0x141414;
+const GREEN_TEXT_SHADOW: u32 = 0x183d0e;
+const MUTED: u32 = 0xababab;
+const SUBTLE: u32 = 0x737373;
+
+const ONLINE_DOT: u32 = 0x52cc4b;
+const WARN: u32 = 0xe0a538;
+const ERROR: u32 = 0xe35b5b;
 
 #[cfg(windows)]
 const UI_FONT: &str = "Segoe UI";
@@ -46,6 +60,36 @@ const UI_FONT: &str = "Segoe UI";
 const UI_FONT: &str = ".AppleSystemUIFont";
 #[cfg(all(unix, not(target_os = "macos")))]
 const UI_FONT: &str = "sans-serif";
+
+pub struct Icons;
+
+impl AssetSource for Icons {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        let bytes: Option<&'static [u8]> = match path {
+            "icons/prism.png" => Some(include_bytes!("../assets/icons/prism.png")),
+            "icons/smp.png" => Some(include_bytes!("../assets/icons/smp.png")),
+            "icons/rpg.png" => Some(include_bytes!("../assets/icons/rpg.png")),
+            "icons/news.png" => Some(include_bytes!("../assets/icons/news.png")),
+            "icons/settings.png" => Some(include_bytes!("../assets/icons/settings.png")),
+            "icons/folder.png" => Some(include_bytes!("../assets/icons/folder.png")),
+            "icons/sync.png" => Some(include_bytes!("../assets/icons/sync.png")),
+            _ => None,
+        };
+        Ok(bytes.map(Cow::Borrowed))
+    }
+
+    fn list(&self, _path: &str) -> Result<Vec<SharedString>> {
+        Ok(vec![
+            "icons/prism.png".into(),
+            "icons/smp.png".into(),
+            "icons/rpg.png".into(),
+            "icons/news.png".into(),
+            "icons/settings.png".into(),
+            "icons/folder.png".into(),
+            "icons/sync.png".into(),
+        ])
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -523,12 +567,28 @@ fn find_custom_banner(root: &std::path::Path) -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.is_file())
 }
 
-fn box_panel() -> Div {
+fn pixel_icon(asset: &'static str, size_px: f32) -> gpui::Img {
+    img(asset).size(px(size_px)).flex_none()
+}
+
+fn pixel_dot(color: u32) -> Div {
     div()
-        .rounded_sm()
+        .size(px(9.))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(PIXEL_OUTLINE))
+        .bg(rgb(color))
+}
+
+fn pixel_panel() -> Div {
+    div()
+        .border_2()
+        .border_color(rgb(PIXEL_OUTLINE))
         .bg(rgb(BG_PANEL))
+        .child(div().h(px(2.)).w_full().bg(rgb(0x363636)))
+}
+
+fn pixel_box_body() -> Div {
+    div().p_4().flex().flex_col()
 }
 
 fn label(value: impl Into<SharedString>, color: u32) -> Div {
@@ -551,80 +611,155 @@ fn section_title(value: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(18.))
         .line_height(px(24.))
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::BOLD)
         .text_color(rgb(TEXT))
         .child(value.into())
 }
 
-fn flat_button(id: impl Into<gpui::ElementId>, active: bool) -> Stateful<Div> {
-    let (bg, hover, fg, border) = if active {
-        (ACCENT, ACCENT_HOVER, TEXT, ACCENT_TOP)
+fn shadow_text(
+    value: impl Into<SharedString>,
+    size_px: f32,
+    fg: u32,
+    shadow: u32,
+    offset_px: f32,
+) -> Div {
+    let s: SharedString = value.into();
+    div()
+        .relative()
+        .child(
+            div()
+                .text_size(px(size_px))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(shadow))
+                .ml(px(offset_px))
+                .mt(px(offset_px))
+                .child(s.clone()),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .text_size(px(size_px))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(fg))
+                .child(s),
+        )
+}
+
+/// Authentic 3-layer pixel-art beveled button:
+/// 2px black outer frame, 2px top bright bevel, 3px bottom shadow bevel, sharp 0px corners,
+/// and crisp pixel outline + face brighten on hover.
+fn pixel_button(
+    id: impl Into<gpui::ElementId>,
+    text: impl Into<SharedString>,
+    green: bool,
+    icon: Option<&'static str>,
+) -> Stateful<Div> {
+    let (face, hover_face, top, bottom, hover_border, shadow) = if green {
+        (
+            GREEN_FACE,
+            GREEN_FACE_HOVER,
+            GREEN_TOP,
+            GREEN_BOTTOM,
+            GREEN_BORDER_HOVER,
+            GREEN_TEXT_SHADOW,
+        )
     } else {
-        (BG_PANEL, BG_HOVER, TEXT, BORDER)
+        (
+            STONE_FACE,
+            STONE_FACE_HOVER,
+            STONE_TOP,
+            STONE_BOTTOM,
+            BORDER_HOVER,
+            TEXT_SHADOW,
+        )
     };
+    let text_str: SharedString = text.into();
+
     div()
         .id(id)
         .tab_index(0)
         .cursor_pointer()
+        .border_2()
+        .border_color(rgb(PIXEL_OUTLINE))
+        .bg(rgb(face))
+        .hover(move |s| s.bg(rgb(hover_face)).border_color(rgb(hover_border)))
+        .focus(|s| s.border_color(rgb(0xffffff)))
         .flex()
-        .items_center()
-        .justify_center()
-        .min_h(px(34.))
-        .px_3()
-        .py_1()
-        .rounded_sm()
-        .border_1()
-        .bg(rgb(bg))
-        .text_color(rgb(fg))
-        .border_color(rgb(border))
-        .text_sm()
-        .font_weight(FontWeight::SEMIBOLD)
-        .hover(move |style| style.bg(rgb(hover)))
-        .focus(|style| style.border_color(rgb(TEXT)))
+        .flex_col()
+        .child(div().h(px(2.)).w_full().bg(rgb(top)))
+        .child(
+            div()
+                .px_3()
+                .py_1()
+                .min_h(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .when_some(icon, |row, asset| row.child(pixel_icon(asset, 16.)))
+                .child(shadow_text(text_str, 13., TEXT, shadow, 1.)),
+        )
+        .child(div().h(px(3.)).w_full().bg(rgb(bottom)))
 }
 
-fn play_button(id: &'static str, text: &'static str, enabled: bool) -> Stateful<Div> {
+/// Chunky signature pixel-art PLAY button (black 2px outer border, 2px top highlight,
+/// 4px bottom bevel shadow, crisp pixel drop-shadow text, and bright emerald hover frame).
+fn pixel_play_button(id: &'static str, text: &'static str, enabled: bool) -> Stateful<Div> {
     if enabled {
         div()
             .id(id)
             .tab_index(0)
             .cursor_pointer()
-            .min_w(px(216.))
-            .h(px(48.))
-            .px_6()
-            .rounded_sm()
-            .bg(rgb(ACCENT))
-            .border_t_2()
-            .border_b_4()
-            .border_l_1()
-            .border_r_1()
-            .border_color(rgb(ACCENT_BOTTOM))
+            .min_w(px(228.))
+            .border_2()
+            .border_color(rgb(PIXEL_OUTLINE))
+            .bg(rgb(GREEN_FACE))
+            .hover(|s| {
+                s.bg(rgb(GREEN_FACE_HOVER))
+                    .border_color(rgb(GREEN_BORDER_HOVER))
+            })
+            .focus(|s| s.border_color(rgb(0xffffff)))
             .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(16.))
-            .font_weight(FontWeight::BOLD)
-            .text_color(rgb(0xffffff))
-            .hover(|s| s.bg(rgb(ACCENT_HOVER)))
-            .focus(|s| s.border_color(rgb(ACCENT_TOP)))
-            .child(text)
+            .flex_col()
+            .child(div().h(px(3.)).w_full().bg(rgb(GREEN_TOP)))
+            .child(
+                div()
+                    .h(px(40.))
+                    .px_6()
+                    .border_l_2()
+                    .border_r_2()
+                    .border_color(rgba(0x6ad14e44))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(shadow_text(text, 17., 0xffffff, GREEN_TEXT_SHADOW, 2.)),
+            )
+            .child(div().h(px(4.)).w_full().bg(rgb(GREEN_BOTTOM)))
     } else {
         div()
             .id(id)
-            .min_w(px(216.))
-            .h(px(48.))
-            .px_6()
-            .rounded_sm()
-            .bg(rgb(0x2c2c2c))
-            .border_1()
-            .border_color(rgb(BORDER))
+            .min_w(px(228.))
+            .border_2()
+            .border_color(rgb(PIXEL_OUTLINE))
+            .bg(rgb(0x2d2d2d))
             .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(15.))
-            .font_weight(FontWeight::BOLD)
-            .text_color(rgb(SUBTLE))
-            .child(text)
+            .flex_col()
+            .child(div().h(px(2.)).w_full().bg(rgb(0x3d3d3d)))
+            .child(
+                div()
+                    .h(px(41.))
+                    .px_6()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(SUBTLE))
+                    .child(text),
+            )
+            .child(div().h(px(4.)).w_full().bg(rgb(0x1b1b1b)))
     }
 }
 
@@ -632,18 +767,19 @@ fn nav_tab(id: &'static str, text: &'static str, active: bool) -> Stateful<Div> 
     div()
         .id(id)
         .cursor_pointer()
-        .h(px(32.))
+        .h(px(34.))
         .px_2()
         .flex()
         .flex_col()
         .justify_between()
         .items_center()
-        .child(div().h(px(2.)))
+        .hover(|s| s.bg(rgb(BG_HOVER)))
+        .child(div().h(px(3.)))
         .child(
             div()
                 .text_sm()
                 .font_weight(if active {
-                    FontWeight::SEMIBOLD
+                    FontWeight::BOLD
                 } else {
                     FontWeight::NORMAL
                 })
@@ -655,17 +791,16 @@ fn nav_tab(id: &'static str, text: &'static str, active: bool) -> Stateful<Div> 
                 .h(px(3.))
                 .w_full()
                 .bg(if active {
-                    rgb(ACCENT_HOVER)
+                    rgb(ONLINE_DOT)
                 } else {
                     rgba(0x00000000)
                 }),
         )
-        .hover(|s| s.text_color(rgb(TEXT)))
 }
 
 fn sidebar_row(
     id: &'static str,
-    badge: &'static str,
+    icon_asset: &'static str,
     title: impl Into<SharedString>,
     subtitle: Option<SharedString>,
     active: bool,
@@ -675,7 +810,7 @@ fn sidebar_row(
         .id(id)
         .when(!dimmed, |el| el.cursor_pointer())
         .w_full()
-        .h(px(48.))
+        .h(px(52.))
         .pr_3()
         .flex()
         .items_center()
@@ -685,33 +820,25 @@ fn sidebar_row(
         } else {
             rgba(0x00000000)
         })
-        .border_b_1()
-        .border_color(rgb(BORDER_SUBTLE))
-        .when(!dimmed && !active, |el| el.hover(|s| s.bg(rgb(0x282828))))
+        .border_b_2()
+        .border_color(rgb(0x161616))
+        .when(!dimmed && !active, |el| {
+            el.hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(BORDER)))
+        })
         .child(
             div()
                 .w(px(4.))
                 .h_full()
                 .bg(if active {
-                    rgb(ACCENT_HOVER)
+                    rgb(ONLINE_DOT)
                 } else {
                     rgba(0x00000000)
                 }),
         )
         .child(
             div()
-                .size(px(26.))
-                .rounded_sm()
-                .bg(rgb(if active { ACCENT } else { 0x2e2e2e }))
-                .border_1()
-                .border_color(rgb(if active { ACCENT_TOP } else { BORDER }))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_xs()
-                .font_weight(FontWeight::BOLD)
-                .text_color(rgb(if dimmed { SUBTLE } else { TEXT }))
-                .child(badge),
+                .when(dimmed, |el| el.opacity(0.45))
+                .child(pixel_icon(icon_asset, 24.)),
         )
         .child(
             div()
@@ -723,7 +850,7 @@ fn sidebar_row(
                     div()
                         .text_sm()
                         .font_weight(if active {
-                            FontWeight::SEMIBOLD
+                            FontWeight::BOLD
                         } else {
                             FontWeight::NORMAL
                         })
@@ -732,7 +859,7 @@ fn sidebar_row(
                         } else if active {
                             TEXT
                         } else {
-                            0xd4d4d4
+                            0xd8d8d8
                         }))
                         .child(title.into()),
                 )
@@ -740,12 +867,17 @@ fn sidebar_row(
         )
 }
 
-fn sidebar_footer_row(id: &'static str, text: &'static str, active: bool) -> Stateful<Div> {
+fn sidebar_footer_row(
+    id: &'static str,
+    icon_asset: &'static str,
+    text: &'static str,
+    active: bool,
+) -> Stateful<Div> {
     div()
         .id(id)
         .cursor_pointer()
         .w_full()
-        .h(px(40.))
+        .h(px(42.))
         .pr_3()
         .flex()
         .items_center()
@@ -755,24 +887,25 @@ fn sidebar_footer_row(id: &'static str, text: &'static str, active: bool) -> Sta
         } else {
             rgba(0x00000000)
         })
-        .border_t_1()
-        .border_color(rgb(BORDER_SUBTLE))
-        .when(!active, |el| el.hover(|s| s.bg(rgb(0x282828))))
+        .border_t_2()
+        .border_color(rgb(0x161616))
+        .when(!active, |el| el.hover(|s| s.bg(rgb(BG_HOVER))))
         .child(
             div()
                 .w(px(4.))
                 .h_full()
                 .bg(if active {
-                    rgb(ACCENT_HOVER)
+                    rgb(ONLINE_DOT)
                 } else {
                     rgba(0x00000000)
                 }),
         )
+        .child(pixel_icon(icon_asset, 18.))
         .child(
             div()
                 .text_sm()
                 .font_weight(if active {
-                    FontWeight::SEMIBOLD
+                    FontWeight::BOLD
                 } else {
                     FontWeight::NORMAL
                 })
@@ -788,10 +921,7 @@ impl Launcher {
                 ONLINE_DOT,
                 self.t("Puente listo · Abrir", "Bridge ready · Open"),
             ),
-            Some(_) => (
-                ONLINE_DOT,
-                self.t("Detectado · Abrir", "Detected · Open"),
-            ),
+            Some(_) => (ONLINE_DOT, self.t("Detectado · Abrir", "Detected · Open")),
             None => (
                 WARN,
                 self.t("No instalado · Descargar", "Not installed · Download"),
@@ -807,21 +937,25 @@ impl Launcher {
             .flex()
             .items_center()
             .gap_3()
-            .border_b_1()
-            .border_color(rgb(BORDER))
+            .border_b_2()
+            .border_color(rgb(PIXEL_OUTLINE))
             .hover(|s| s.bg(rgb(BG_HOVER)))
             .on_click(cx.listener(|this, _, _, cx| this.open_prism(cx)))
             .child(
                 div()
+                    .relative()
                     .size(px(30.))
-                    .rounded_sm()
-                    .bg(rgb(0x2d2d2d))
-                    .border_1()
-                    .border_color(rgb(BORDER))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(div().size(px(9.)).rounded_full().bg(rgb(prism_dot))),
+                    .child(pixel_icon("icons/prism.png", 26.))
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .right_0()
+                            .child(pixel_dot(prism_dot)),
+                    ),
             )
             .child(
                 div()
@@ -832,7 +966,7 @@ impl Launcher {
                     .child(
                         div()
                             .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::BOLD)
                             .text_color(rgb(TEXT))
                             .child("Prism Launcher"),
                     )
@@ -840,12 +974,12 @@ impl Launcher {
             );
 
         div()
-            .w(px(218.))
+            .w(px(222.))
             .flex_none()
             .h_full()
             .bg(rgb(BG_BAR))
-            .border_r_1()
-            .border_color(rgb(BORDER))
+            .border_r_2()
+            .border_color(rgb(PIXEL_OUTLINE))
             .flex()
             .flex_col()
             .justify_between()
@@ -857,7 +991,7 @@ impl Launcher {
                     .child(
                         sidebar_row(
                             "inst-smp",
-                            "DS",
+                            "icons/smp.png",
                             "Dreamsborne SMP",
                             Some(
                                 self.pack
@@ -876,7 +1010,7 @@ impl Launcher {
                     )
                     .child(sidebar_row(
                         "inst-rpg",
-                        "DR",
+                        "icons/rpg.png",
                         "Dreamsborne RPG",
                         Some(self.t("Próximamente", "Coming soon").into()),
                         false,
@@ -890,6 +1024,7 @@ impl Launcher {
                     .child(
                         sidebar_footer_row(
                             "side-news",
+                            "icons/news.png",
                             self.t("Novedades", "Patch Notes"),
                             self.page == Page::News,
                         )
@@ -901,6 +1036,7 @@ impl Launcher {
                     .child(
                         sidebar_footer_row(
                             "side-settings",
+                            "icons/settings.png",
                             self.t("Ajustes", "Settings"),
                             self.page == Page::Settings,
                         )
@@ -912,6 +1048,7 @@ impl Launcher {
                     .child(
                         sidebar_footer_row(
                             "side-folder",
+                            "icons/folder.png",
                             self.t("Carpeta", "Folder"),
                             false,
                         )
@@ -921,8 +1058,9 @@ impl Launcher {
                         div()
                             .h(px(30.))
                             .px_4()
-                            .border_t_1()
-                            .border_color(rgb(BORDER_SUBTLE))
+                            .border_t_2()
+                            .border_color(rgb(0x161616))
+                            .bg(rgb(0x1b1b1b))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -947,8 +1085,8 @@ impl Launcher {
             .flex_none()
             .px_5()
             .bg(rgb(BG_BAR))
-            .border_b_1()
-            .border_color(rgb(BORDER))
+            .border_b_2()
+            .border_color(rgb(PIXEL_OUTLINE))
             .flex()
             .items_end()
             .justify_between()
@@ -1032,11 +1170,13 @@ impl Launcher {
                             .gap_2()
                             .px_2()
                             .py_1()
-                            .rounded_sm()
-                            .hover(|s| s.bg(rgb(BG_HOVER)))
+                            .border_2()
+                            .border_color(rgb(PIXEL_OUTLINE))
+                            .bg(rgb(0x1b1b1b))
+                            .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(BORDER_HOVER)))
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_ping(cx)))
-                            .child(div().size(px(7.)).rounded_full().bg(rgb(ping_color)))
-                            .child(caption(ping_text, MUTED)),
+                            .child(pixel_dot(ping_color))
+                            .child(caption(ping_text, TEXT)),
                     ),
             )
     }
@@ -1049,16 +1189,19 @@ impl Launcher {
             Updates::Failed(error) => {
                 let error = error.clone();
                 row.child(
-                    flat_button("retry-update", false)
-                        .min_h(px(28.))
-                        .child(self.t("Reintentar update", "Retry update"))
-                        .tooltip(move |_, cx| cx.new(|_| Tooltip(error.clone())).into())
-                        .on_click(cx.listener(|this, _, _, cx| this.check_updates(cx))),
+                    pixel_button(
+                        "retry-update",
+                        self.t("Reintentar update", "Retry update"),
+                        false,
+                        None,
+                    )
+                    .tooltip(move |_, cx| cx.new(|_| Tooltip(error.clone())).into())
+                    .on_click(cx.listener(|this, _, _, cx| this.check_updates(cx))),
                 )
             }
             Updates::Ready(update) => {
                 let text = format!("{} v{}", self.t("Actualizar", "Update"), update.version());
-                let control = flat_button("apply-update", true).min_h(px(28.)).child(text);
+                let control = pixel_button("apply-update", text, true, Some("icons/sync.png"));
                 row.child(if self.busy() {
                     control.opacity(0.5)
                 } else {
@@ -1080,12 +1223,12 @@ impl Launcher {
         let mut banner = div()
             .relative()
             .flex_1()
-            .min_h(px(240.))
+            .min_h(px(230.))
             .w_full()
             .overflow_hidden()
             .bg(linear_gradient(
                 180.,
-                linear_color_stop(rgb(0x1b1b1b), 0.0),
+                linear_color_stop(rgb(0x1e1e1e), 0.0),
                 linear_color_stop(rgb(BG_DEEP), 1.0),
             ));
 
@@ -1100,8 +1243,8 @@ impl Launcher {
                 )
                 .child(div().absolute().inset_0().bg(linear_gradient(
                     0.,
-                    linear_color_stop(rgba(0x141414e6), 0.0),
-                    linear_color_stop(rgba(0x14141433), 0.8),
+                    linear_color_stop(rgba(0x131313e6), 0.0),
+                    linear_color_stop(rgba(0x13131326), 0.8),
                 )));
         }
 
@@ -1113,16 +1256,17 @@ impl Launcher {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap_2()
+                .gap_3()
+                .child(pixel_icon("icons/smp.png", 44.))
+                .child(shadow_text("DREAMSBORNE SMP", 40., TEXT, PIXEL_OUTLINE, 3.))
                 .child(
                     div()
-                        .text_size(px(42.))
-                        .line_height(px(46.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(TEXT))
-                        .child("DREAMSBORNE SMP"),
+                        .w(px(64.))
+                        .h(px(4.))
+                        .border_1()
+                        .border_color(rgb(PIXEL_OUTLINE))
+                        .bg(rgb(ONLINE_DOT)),
                 )
-                .child(div().w(px(56.)).h(px(3.)).bg(rgb(ACCENT_HOVER)))
                 .child(label(subtitle, MUTED)),
         );
 
@@ -1163,36 +1307,45 @@ impl Launcher {
             _ => (self.t("JUGAR", "PLAY"), true),
         };
 
-        let cta = play_button("play-cta", cta_label, cta_enabled).when(cta_enabled, |btn| {
+        let cta = pixel_play_button("play-cta", cta_label, cta_enabled).when(cta_enabled, |btn| {
             btn.on_click(cx.listener(|this, _, _, cx| this.play(cx)))
         });
 
         let version_box = div()
             .px_3()
             .py_2()
-            .rounded_sm()
-            .bg(rgb(BG_MAIN))
-            .border_1()
-            .border_color(rgb(BORDER))
+            .bg(rgb(0x181818))
+            .border_2()
+            .border_color(rgb(PIXEL_OUTLINE))
             .flex()
-            .flex_col()
+            .items_center()
+            .gap_3()
+            .child(pixel_icon("icons/smp.png", 22.))
             .child(
                 div()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(TEXT))
-                    .child(self.settings.prism_instance.clone()),
-            )
-            .child(caption(status_line, status_color));
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(TEXT))
+                            .child(self.settings.prism_instance.clone()),
+                    )
+                    .child(caption(status_line, status_color)),
+            );
 
         div()
             .flex_none()
             .bg(rgb(BG_BAR))
-            .border_t_1()
-            .border_b_1()
-            .border_color(rgb(BORDER))
+            .border_t_2()
+            .border_b_2()
+            .border_color(rgb(PIXEL_OUTLINE))
             .flex()
             .flex_col()
+            .child(div().h(px(2.)).w_full().bg(rgb(0x323232)))
             .child(
                 div()
                     .px_5()
@@ -1211,30 +1364,45 @@ impl Launcher {
                             .items_center()
                             .gap_2()
                             .child(
-                                flat_button("strip-sync", false)
-                                    .h(px(40.))
-                                    .child(if self.refreshing_pack {
+                                pixel_button(
+                                    "strip-sync",
+                                    if self.refreshing_pack {
                                         self.t("Buscando…", "Checking…")
                                     } else {
                                         self.t("Actualizar", "Update")
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.sync_only(false, cx);
-                                    })),
+                                    },
+                                    false,
+                                    Some("icons/sync.png"),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.sync_only(false, cx);
+                                })),
                             ),
                     ),
             )
             .when_some(fraction, |strip, fraction| {
                 strip.child(
                     div()
-                        .h(px(3.))
-                        .w_full()
-                        .bg(rgb(BG_DEEP))
+                        .px_5()
+                        .pb_3()
                         .child(
                             div()
-                                .h_full()
-                                .w(relative(fraction.clamp(0., 1.)))
-                                .bg(rgb(ACCENT_HOVER)),
+                                .h(px(12.))
+                                .w_full()
+                                .border_2()
+                                .border_color(rgb(PIXEL_OUTLINE))
+                                .bg(rgb(BG_DEEP))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(fraction.clamp(0., 1.)))
+                                        .bg(rgb(GREEN_FACE))
+                                        .flex()
+                                        .flex_col()
+                                        .justify_between()
+                                        .child(div().h(px(2.)).w_full().bg(rgb(GREEN_TOP)))
+                                        .child(div().h(px(2.)).w_full().bg(rgb(GREEN_BOTTOM))),
+                                ),
                         ),
                 )
             })
@@ -1280,52 +1448,91 @@ impl Launcher {
             .flex()
             .gap_3()
             .child(
-                box_panel()
+                div()
                     .id("feed-install")
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(BG_HOVER)))
                     .flex_1()
                     .min_w_0()
-                    .p_4()
+                    .border_2()
+                    .border_color(rgb(PIXEL_OUTLINE))
+                    .bg(rgb(BG_PANEL))
+                    .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(BORDER_HOVER)))
                     .flex()
                     .flex_col()
-                    .gap_1()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.page = Page::Installation;
                         cx.notify();
                     }))
+                    .child(div().h(px(2.)).w_full().bg(rgb(0x3c3c3c)))
                     .child(
                         div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT))
-                            .child(self.t("Instalación", "Installation")),
-                    )
-                    .child(caption(pack_summary, MUTED)),
+                            .p_4()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(pixel_icon("icons/smp.png", 26.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(TEXT))
+                                            .child(self.t("Instalación", "Installation")),
+                                    )
+                                    .child(caption(pack_summary, MUTED)),
+                            ),
+                    ),
             )
             .child(
-                box_panel()
+                div()
                     .id("feed-news")
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(BG_HOVER)))
                     .flex_1()
                     .min_w_0()
-                    .p_4()
+                    .border_2()
+                    .border_color(rgb(PIXEL_OUTLINE))
+                    .bg(rgb(BG_PANEL))
+                    .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(BORDER_HOVER)))
                     .flex()
                     .flex_col()
-                    .gap_1()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.page = Page::News;
                         cx.notify();
                     }))
+                    .child(div().h(px(2.)).w_full().bg(rgb(0x3c3c3c)))
                     .child(
                         div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT))
-                            .child(self.t("Notas de la actualización", "Patch Notes")),
-                    )
-                    .child(caption(changelog, MUTED)),
+                            .p_4()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(pixel_icon("icons/news.png", 26.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(TEXT))
+                                            .child(self.t(
+                                                "Notas de la actualización",
+                                                "Patch Notes",
+                                            )),
+                                    )
+                                    .child(caption(changelog, MUTED)),
+                            ),
+                    ),
             )
     }
 
@@ -1359,18 +1566,26 @@ impl Launcher {
                             .flex()
                             .gap_2()
                             .child(
-                                flat_button("inst-repair", true)
-                                    .child(self.t("Verificar y reparar", "Verify & Repair"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.sync_only(true, cx);
-                                    })),
+                                pixel_button(
+                                    "inst-repair",
+                                    self.t("Verificar y reparar", "Verify & Repair"),
+                                    true,
+                                    Some("icons/sync.png"),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.sync_only(true, cx);
+                                })),
                             )
                             .child(
-                                flat_button("inst-log", false)
-                                    .child(self.t("Último log", "Latest Log"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_latest_log(cx);
-                                    })),
+                                pixel_button(
+                                    "inst-log",
+                                    self.t("Último log", "Latest Log"),
+                                    false,
+                                    Some("icons/news.png"),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_latest_log(cx);
+                                })),
                             ),
                     ),
             );
@@ -1388,88 +1603,96 @@ impl Launcher {
             };
             body = body
                 .child(
-                    box_panel()
-                        .p_4()
-                        .flex()
-                        .justify_between()
-                        .gap_4()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(caption("Minecraft / Fabric", MUTED))
-                                .child(label(
-                                    format!("{} · Fabric {} · Rev. {}", pack.minecraft, pack.fabric, pack.revision),
-                                    TEXT,
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(caption("Resource Pack", MUTED))
-                                .child(label(rp_text, TEXT)),
-                        ),
+                    pixel_panel().child(
+                        div()
+                            .p_4()
+                            .flex()
+                            .justify_between()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(caption("Minecraft / Fabric", MUTED))
+                                    .child(label(
+                                        format!(
+                                            "{} · Fabric {} · Rev. {}",
+                                            pack.minecraft, pack.fabric, pack.revision
+                                        ),
+                                        TEXT,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(caption("Resource Pack", MUTED))
+                                    .child(label(rp_text, TEXT)),
+                            ),
+                    ),
                 )
                 .child(
-                    box_panel()
-                        .flex_1()
-                        .min_h_0()
-                        .p_4()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(caption(
-                            format!("{} ({})", self.t("Mods activos", "Active mods"), active.len()),
-                            MUTED,
-                        ))
-                        .child(active.iter().take(12).fold(
-                            div().flex().flex_col().gap_1(),
-                            |col, m| {
-                                col.child(
-                                    div()
-                                        .flex()
-                                        .justify_between()
-                                        .child(caption(m.name.clone(), TEXT))
-                                        .child(caption(
-                                            format!("{:.1} MB", (m.size as f64 / 1_000_000.0).max(0.1)),
-                                            SUBTLE,
-                                        )),
-                                )
-                            },
-                        ))
-                        .when(active.len() > 12, |c| {
-                            c.child(caption(
+                    pixel_panel().flex_1().min_h_0().child(
+                        pixel_box_body()
+                            .gap_2()
+                            .child(caption(
                                 format!(
-                                    "+ {} {}",
-                                    active.len() - 12,
-                                    self.t("mods más", "more mods")
+                                    "{} ({})",
+                                    self.t("Mods activos", "Active mods"),
+                                    active.len()
                                 ),
                                 MUTED,
                             ))
-                        }),
+                            .child(active.iter().take(12).fold(
+                                div().flex().flex_col().gap_1(),
+                                |col, m| {
+                                    col.child(
+                                        div()
+                                            .flex()
+                                            .justify_between()
+                                            .child(caption(m.name.clone(), TEXT))
+                                            .child(caption(
+                                                format!(
+                                                    "{:.1} MB",
+                                                    (m.size as f64 / 1_000_000.0).max(0.1)
+                                                ),
+                                                SUBTLE,
+                                            )),
+                                    )
+                                },
+                            ))
+                            .when(active.len() > 12, |c| {
+                                c.child(caption(
+                                    format!(
+                                        "+ {} {}",
+                                        active.len() - 12,
+                                        self.t("mods más", "more mods")
+                                    ),
+                                    MUTED,
+                                ))
+                            }),
+                    ),
                 );
         } else {
             body = body.child(
-                box_panel()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(label(
-                        self.t(
-                            "Pulsa Actualizar para crear la instancia Dreamsborne-SMP (Minecraft 26.3 + Fabric 0.20.0) en Prism Launcher.",
-                            "Click Update to create the Dreamsborne-SMP instance (Minecraft 26.3 + Fabric 0.20.0) inside Prism Launcher.",
-                        ),
-                        MUTED,
-                    ))
-                    .child(caption(
-                        self.t(
-                            "Tip: si quieres poner una captura real del juego como fondo, guarda un archivo banner.png en la carpeta del launcher.",
-                            "Tip: place a real in-game screenshot named banner.png in the launcher folder to use it as the hero background.",
-                        ),
-                        SUBTLE,
-                    )),
+                pixel_panel().child(
+                    pixel_box_body()
+                        .gap_2()
+                        .child(label(
+                            self.t(
+                                "Pulsa Actualizar para crear la instancia Dreamsborne-SMP (Minecraft 26.3 + Fabric 0.20.0) en Prism Launcher.",
+                                "Click Update to create the Dreamsborne-SMP instance (Minecraft 26.3 + Fabric 0.20.0) inside Prism Launcher.",
+                            ),
+                            MUTED,
+                        ))
+                        .child(caption(
+                            self.t(
+                                "Tip: guarda una captura real del juego como banner.png junto al .exe o en la carpeta del launcher para usarla de fondo.",
+                                "Tip: place a real in-game screenshot named banner.png beside the executable or in the launcher folder to use it as the hero background.",
+                            ),
+                            SUBTLE,
+                        )),
+                ),
             );
         }
 
@@ -1518,19 +1741,18 @@ impl Launcher {
                         self.t("Notas de la actualización", "Patch Notes"),
                     ))
                     .child(
-                        box_panel()
-                            .p_4()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(TEXT))
-                                    .child(heading),
-                            )
-                            .child(label(changelog, MUTED)),
+                        pixel_panel().child(
+                            pixel_box_body()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(TEXT))
+                                        .child(heading),
+                                )
+                                .child(label(changelog, MUTED)),
+                        ),
                     ),
             )
             .child(self.play_strip(cx))
@@ -1542,13 +1764,17 @@ impl Launcher {
             .fold(div().flex().gap_2().flex_wrap(), |row, &gb| {
                 let selected = self.settings.memory_gb == gb;
                 row.child(
-                    flat_button(SharedString::from(format!("ram-{gb}")), selected)
-                        .child(format!("{gb} GB"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.settings.memory_gb = gb;
-                            this.save_settings();
-                            cx.notify();
-                        })),
+                    pixel_button(
+                        SharedString::from(format!("ram-{gb}")),
+                        format!("{gb} GB"),
+                        selected,
+                        None,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.settings.memory_gb = gb;
+                        this.save_settings();
+                        cx.notify();
+                    })),
                 )
             });
 
@@ -1556,8 +1782,7 @@ impl Launcher {
             .flex()
             .gap_2()
             .child(
-                flat_button("lang-es", self.lang() == Language::Es)
-                    .child("Español")
+                pixel_button("lang-es", "Español", self.lang() == Language::Es, None)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.settings.language = Language::Es;
                         this.save_settings();
@@ -1565,8 +1790,7 @@ impl Launcher {
                     })),
             )
             .child(
-                flat_button("lang-en", self.lang() == Language::En)
-                    .child("English")
+                pixel_button("lang-en", "English", self.lang() == Language::En, None)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.settings.language = Language::En;
                         this.save_settings();
@@ -1580,112 +1804,129 @@ impl Launcher {
             .map(PrismInstallation::display_path)
             .unwrap_or_else(|| self.t("No detectado", "Not detected").to_owned());
 
-        let left = box_panel()
-            .flex_1()
-            .min_w_0()
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(section_title(self.t("Ajustes", "Settings")))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(caption(self.t("Memoria RAM (Prism)", "Memory (Prism)"), MUTED))
-                    .child(ram_row),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_4()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(label(
-                                self.t("Entrar directo al servidor", "Auto-join server"),
-                                TEXT,
-                            ))
-                            .child(caption(
-                                self.t(
-                                    "Conectar automáticamente al abrir desde Prism (-s)",
-                                    "Join the SMP server automatically via Prism (-s)",
-                                ),
-                                MUTED,
-                            )),
-                    )
-                    .child(
-                        flat_button("toggle-autoconnect", self.settings.auto_connect)
-                            .child(if self.settings.auto_connect {
-                                self.t("Activado", "On")
-                            } else {
-                                self.t("Desactivado", "Off")
-                            })
+        let left = pixel_panel().flex_1().min_w_0().child(
+            pixel_box_body()
+                .gap_4()
+                .child(section_title(self.t("Ajustes", "Settings")))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(caption(
+                            self.t("Memoria RAM (Prism)", "Memory (Prism)"),
+                            MUTED,
+                        ))
+                        .child(ram_row),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_4()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .child(label(
+                                    self.t("Entrar directo al servidor", "Auto-join server"),
+                                    TEXT,
+                                ))
+                                .child(caption(
+                                    self.t(
+                                        "Conectar automáticamente al abrir desde Prism (-s)",
+                                        "Join the SMP server automatically via Prism (-s)",
+                                    ),
+                                    MUTED,
+                                )),
+                        )
+                        .child(
+                            pixel_button(
+                                "toggle-autoconnect",
+                                if self.settings.auto_connect {
+                                    self.t("Activado", "On")
+                                } else {
+                                    self.t("Desactivado", "Off")
+                                },
+                                self.settings.auto_connect,
+                                None,
+                            )
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.settings.auto_connect = !this.settings.auto_connect;
                                 this.save_settings();
                                 cx.notify();
                             })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(caption(self.t("Idioma", "Language"), MUTED))
-                    .child(lang_row),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(caption("Prism Launcher", MUTED))
-                    .child(caption(prism_path, SUBTLE))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .flex_wrap()
-                            .child(
-                                flat_button("settings-redetect", false)
-                                    .child(self.t("Re-detectar Prism", "Re-detect Prism"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.redetect_prism(cx))),
-                            )
-                            .child(
-                                flat_button("repair-pack", false)
-                                    .child(self.t("Verificar y reparar", "Verify & Repair"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.sync_only(true, cx))),
-                            )
-                            .child(
-                                flat_button("open-log", false)
-                                    .child(self.t("Último log", "Latest Log"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.open_latest_log(cx))),
-                            ),
-                    ),
-            );
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(caption(self.t("Idioma", "Language"), MUTED))
+                        .child(lang_row),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(caption("Prism Launcher", MUTED))
+                        .child(caption(prism_path, SUBTLE))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .flex_wrap()
+                                .child(
+                                    pixel_button(
+                                        "settings-redetect",
+                                        self.t("Re-detectar Prism", "Re-detect Prism"),
+                                        false,
+                                        Some("icons/prism.png"),
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.redetect_prism(cx);
+                                    })),
+                                )
+                                .child(
+                                    pixel_button(
+                                        "repair-pack",
+                                        self.t("Verificar y reparar", "Verify & Repair"),
+                                        false,
+                                        Some("icons/sync.png"),
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.sync_only(true, cx);
+                                    })),
+                                )
+                                .child(
+                                    pixel_button(
+                                        "open-log",
+                                        self.t("Último log", "Latest Log"),
+                                        false,
+                                        Some("icons/news.png"),
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_latest_log(cx);
+                                    })),
+                                ),
+                        ),
+                ),
+        );
 
         let optionals = self
             .pack
             .as_ref()
             .map(Pack::optional_mods)
             .unwrap_or_default();
-        let mut right = box_panel()
-            .w(px(300.))
-            .flex_none()
-            .p_5()
-            .flex()
-            .flex_col()
+        let mut right_body = pixel_box_body()
             .gap_3()
             .child(section_title(self.t("Mods opcionales", "Optional Mods")));
 
         if optionals.is_empty() {
-            right = right.child(caption(
+            right_body = right_body.child(caption(
                 self.t(
                     "No hay mods opcionales en el pack actual.",
                     "No optional mods in the current pack.",
@@ -1702,10 +1943,9 @@ impl Launcher {
                 list = list.child(
                     div()
                         .p_3()
-                        .rounded_sm()
                         .bg(rgb(BG_MAIN))
-                        .border_1()
-                        .border_color(rgb(BORDER_SUBTLE))
+                        .border_2()
+                        .border_color(rgb(PIXEL_OUTLINE))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -1720,24 +1960,29 @@ impl Launcher {
                                 .child(caption(format!("{size_mb:.1} MB"), SUBTLE)),
                         )
                         .child(
-                            flat_button(SharedString::from(format!("opt-{}", meta.id)), enabled)
-                                .min_h(px(28.))
-                                .child(if enabled {
+                            pixel_button(
+                                SharedString::from(format!("opt-{}", meta.id)),
+                                if enabled {
                                     self.t("Sí", "On")
                                 } else {
                                     self.t("No", "Off")
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.settings
-                                        .set_optional_enabled(&id_for_click, next_state);
-                                    this.save_settings();
-                                    cx.notify();
-                                })),
+                                },
+                                enabled,
+                                None,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings
+                                    .set_optional_enabled(&id_for_click, next_state);
+                                this.save_settings();
+                                cx.notify();
+                            })),
                         ),
                 );
             }
-            right = right.child(list);
+            right_body = right_body.child(list);
         }
+
+        let right = pixel_panel().w(px(300.)).flex_none().child(right_body);
 
         div()
             .flex_1()
@@ -1763,10 +2008,9 @@ struct Tooltip(String);
 
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        box_panel()
+        pixel_panel()
             .max_w(px(400.))
-            .p_3()
-            .child(label(self.0.clone(), TEXT))
+            .child(pixel_box_body().child(label(self.0.clone(), TEXT)))
     }
 }
 
@@ -1802,8 +2046,8 @@ impl Render for Launcher {
                             .py_1()
                             .px_4()
                             .bg(rgb(BG_DEEP))
-                            .border_t_1()
-                            .border_color(rgb(BORDER_SUBTLE))
+                            .border_t_2()
+                            .border_color(rgb(PIXEL_OUTLINE))
                             .flex()
                             .justify_center()
                             .child(caption(
@@ -1816,31 +2060,33 @@ impl Render for Launcher {
 }
 
 pub fn launch_app(root: PathBuf, pack: Option<Pack>, settings: Settings) {
-    gpui_platform::application().run(move |cx: &mut App| {
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        let bounds = gpui::Bounds::centered(None, gpui::size(px(1100.), px(640.)), cx);
-        let result = cx.open_window(
-            gpui::WindowOptions {
-                window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
-                window_min_size: Some(gpui::size(px(880.), px(560.))),
-                titlebar: Some(gpui::TitlebarOptions {
-                    title: Some("Dreamsborne Launcher".into()),
+    gpui_platform::application()
+        .with_assets(Icons)
+        .run(move |cx: &mut App| {
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            let bounds = gpui::Bounds::centered(None, gpui::size(px(1100.), px(640.)), cx);
+            let result = cx.open_window(
+                gpui::WindowOptions {
+                    window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(gpui::size(px(880.), px(560.))),
+                    titlebar: Some(gpui::TitlebarOptions {
+                        title: Some("Dreamsborne Launcher".into()),
+                        ..Default::default()
+                    }),
                     ..Default::default()
-                }),
-                ..Default::default()
-            },
-            move |_, cx| cx.new(|cx| Launcher::new(root, pack, settings, cx)),
-        );
-        if let Err(error) = result {
-            eprintln!("No se pudo abrir Dreamsborne Launcher: {error:#}");
-            cx.quit();
-        } else {
-            cx.activate(true);
-        }
-    });
+                },
+                move |_, cx| cx.new(|cx| Launcher::new(root, pack, settings, cx)),
+            );
+            if let Err(error) = result {
+                eprintln!("No se pudo abrir Dreamsborne Launcher: {error:#}");
+                cx.quit();
+            } else {
+                cx.activate(true);
+            }
+        });
 }
