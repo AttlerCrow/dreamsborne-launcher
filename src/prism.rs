@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::json;
 use tempfile::NamedTempFile;
 
-use crate::settings::Settings;
+use crate::settings::{Settings, is_safe_instance_id};
 
 pub const DEFAULT_INSTANCE_ID: &str = "Dreamsborne-SMP";
 pub const PRISM_DOWNLOAD_URL: &str = "https://prismlauncher.org/download/";
@@ -55,6 +55,21 @@ impl PrismInstallation {
             #[cfg(all(unix, not(target_os = "macos")))]
             PrismExecutable::Flatpak => "flatpak (org.prismlauncher.PrismLauncher)".to_owned(),
         }
+    }
+
+    pub fn remove_instance(&self, instance_id: &str) -> Result<bool> {
+        if !is_safe_instance_id(instance_id) {
+            bail!("Nombre de instancia inválido");
+        }
+        let dir = self.instance_dir(instance_id);
+        let Ok(meta) = fs::symlink_metadata(&dir) else {
+            return Ok(false);
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Ok(false);
+        }
+        fs::remove_dir_all(&dir)?;
+        Ok(true)
     }
 
     pub fn open_prism(&self) -> Result<()> {
@@ -238,7 +253,7 @@ fn resolve_data_dir_for_binary(exe: &Path) -> Option<PathBuf> {
     }
 }
 
-fn find_in_path(binary_name: &str) -> Option<PathBuf> {
+pub(crate) fn find_in_path(binary_name: &str) -> Option<PathBuf> {
     let path_var = env::var_os("PATH")?;
     for dir in env::split_paths(&path_var) {
         let candidate = dir.join(binary_name);
@@ -247,6 +262,25 @@ fn find_in_path(binary_name: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+pub fn format_dreamsborne_jvm_args(
+    resource_pack_zip: Option<&Path>,
+    server: Option<&str>,
+) -> String {
+    let mut parts = Vec::new();
+    if let Some(addr) = server.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(format!("-Ddreamsborne.server={addr}"));
+    }
+    if let Some(rp) = resource_pack_zip {
+        let normalized = rp.to_string_lossy().replace('\\', "/");
+        if normalized.contains(' ') {
+            parts.push(format!("\"-Ddreamsborne.packZip={normalized}\""));
+        } else {
+            parts.push(format!("-Ddreamsborne.packZip={normalized}"));
+        }
+    }
+    parts.join(" ")
 }
 
 /// Ensures the Prism Launcher instance directory has up-to-date `mmc-pack.json` and `instance.cfg`,
@@ -258,6 +292,7 @@ pub fn ensure_instance_files(
     fabric: &str,
     settings: &Settings,
     resource_pack_zip: Option<&Path>,
+    server: Option<&str>,
 ) -> Result<()> {
     let mc_dir = instance_dir.join("minecraft");
     fs::create_dir_all(&mc_dir)?;
@@ -268,6 +303,7 @@ pub fn ensure_instance_files(
         display_name,
         settings,
         resource_pack_zip,
+        server,
     )?;
     Ok(())
 }
@@ -308,6 +344,7 @@ fn update_instance_cfg(
     display_name: &str,
     settings: &Settings,
     resource_pack_zip: Option<&Path>,
+    server: Option<&str>,
 ) -> Result<()> {
     let cfg_path = instance_dir.join("instance.cfg");
     let min_mb = ((settings.memory_gb / 2).clamp(1, 2)) * 1024;
@@ -320,10 +357,10 @@ fn update_instance_cfg(
     managed.insert("OverrideMemory", "true".to_owned());
     managed.insert("MinMemAlloc", min_mb.to_string());
     managed.insert("MaxMemAlloc", max_mb.to_string());
-    if let Some(rp) = resource_pack_zip {
-        let normalized = rp.to_string_lossy().replace('\\', "/");
+    let jvm_args = format_dreamsborne_jvm_args(resource_pack_zip, server);
+    if !jvm_args.is_empty() {
         managed.insert("OverrideJavaArgs", "true".to_owned());
-        managed.insert("JvmArgs", format!("-Ddreamsborne.packZip={normalized}"));
+        managed.insert("JvmArgs", jvm_args);
     }
 
     let output = if cfg_path.is_file() {
@@ -398,18 +435,6 @@ fn merge_ini_general(existing: &str, updates: &BTreeMap<&str, String>) -> String
     out.join("\n") + "\n"
 }
 
-pub fn require_prism(settings: &Settings) -> Result<PrismInstallation> {
-    let Some(prism) = detect(
-        settings.prism_exe.as_deref(),
-        settings.prism_data_dir.as_deref(),
-    ) else {
-        bail!(
-            "No se encontró Prism Launcher en este equipo. Instálalo desde {PRISM_DOWNLOAD_URL} y vuelve a intentarlo"
-        );
-    };
-    Ok(prism)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,7 +449,15 @@ mod tests {
         };
 
         let rp = inst.join("minecraft/dreamsborne-pack/server-pack.zip");
-        ensure_instance_files(&inst, "Dreamsborne SMP", "26.3", "0.20.0", &settings, Some(&rp))?;
+        ensure_instance_files(
+            &inst,
+            "Dreamsborne SMP",
+            "26.3",
+            "0.20.0",
+            &settings,
+            Some(&rp),
+            Some("play.dreamsborne.example:25565"),
+        )?;
 
         let mmc: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(inst.join("mmc-pack.json"))?)?;
@@ -436,13 +469,22 @@ mod tests {
         assert!(cfg.contains("MaxMemAlloc=6144"));
         assert!(cfg.contains("AutomaticJava=true"));
         assert!(cfg.contains("-Ddreamsborne.packZip="));
+        assert!(cfg.contains("-Ddreamsborne.server=play.dreamsborne.example:25565"));
 
         // Simulate user playtime and extra UI section added by Prism.
         cfg.push_str("totalTimePlayed=99999\n\n[UI]\nmods_Page=kept\n");
         fs::write(inst.join("instance.cfg"), cfg)?;
 
         settings.memory_gb = 8;
-        ensure_instance_files(&inst, "Dreamsborne SMP", "26.3", "0.21.0", &settings, Some(&rp))?;
+        ensure_instance_files(
+            &inst,
+            "Dreamsborne SMP",
+            "26.3",
+            "0.21.0",
+            &settings,
+            Some(&rp),
+            Some("play.dreamsborne.example:25565"),
+        )?;
         let updated = fs::read_to_string(inst.join("instance.cfg"))?;
         assert!(updated.contains("MaxMemAlloc=8192"));
         assert!(updated.contains("totalTimePlayed=99999"));

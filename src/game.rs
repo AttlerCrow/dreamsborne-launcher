@@ -4,17 +4,24 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 
 use crate::{
+    bridge::DetectedLaunchers,
     pack::Pack,
-    prism::{self, PrismInstallation},
-    settings::Settings,
+    prism::{self, PRISM_DOWNLOAD_URL},
+    settings::{LauncherKind, Settings},
 };
 
 #[derive(Clone)]
 pub enum Progress {
     Working(String, Option<f32>),
+}
+
+#[derive(Clone, Debug)]
+pub enum LaunchOutcome {
+    DirectLaunched(LauncherKind),
+    OpenedLauncher(LauncherKind),
 }
 
 type Report = Arc<dyn Fn(Progress) + Send + Sync>;
@@ -86,35 +93,46 @@ fn platform_data_dir() -> Result<PathBuf> {
         .join("dreamsborne-smp-launcher"))
 }
 
-pub fn latest_log_path(settings: &Settings) -> Option<PathBuf> {
-    prism::detect(
-        settings.prism_exe.as_deref(),
-        settings.prism_data_dir.as_deref(),
-    )
-    .map(|p| p.latest_log_path(&settings.prism_instance))
+pub fn latest_log_path(
+    root: &Path,
+    settings: &Settings,
+    detected: &DetectedLaunchers,
+) -> Option<PathBuf> {
+    let kind = detected.active_kind(settings.preferred_launcher)?;
+    detected.latest_log_path(kind, root, &settings.prism_instance)
 }
 
-pub fn instance_folder(settings: &Settings) -> Option<PathBuf> {
-    prism::detect(
-        settings.prism_exe.as_deref(),
-        settings.prism_data_dir.as_deref(),
-    )
-    .map(|p| p.instance_dir(&settings.prism_instance))
+pub fn instance_folder(
+    root: &Path,
+    settings: &Settings,
+    detected: &DetectedLaunchers,
+) -> Option<PathBuf> {
+    let kind = detected.active_kind(settings.preferred_launcher)?;
+    detected.instance_dir(kind, root, &settings.prism_instance)
 }
 
-/// Synchronizes the signed pack (when configured) and updates Prism Launcher's instance metadata.
+/// Synchronizes the signed pack (when configured) and updates the selected launcher's instance metadata.
 pub fn sync_instance(
     root: &Path,
     settings: &Settings,
     force_repair: bool,
     report: Report,
-) -> Result<(PrismInstallation, Option<Pack>)> {
-    let prism = prism::require_prism(settings)?;
+) -> Result<(DetectedLaunchers, LauncherKind, Option<Pack>)> {
+    let detected = DetectedLaunchers::detect(settings);
+    let Some(kind) = detected.active_kind(settings.preferred_launcher) else {
+        bail!(
+            "No se encontró Prism Launcher, Minecraft Launcher ni CurseForge. Instala Prism Launcher (recomendado) en {PRISM_DOWNLOAD_URL}"
+        );
+    };
     let instance_id = &settings.prism_instance;
-    let instance_dir = prism.instance_dir(instance_id);
-    let minecraft_dir = prism.minecraft_dir(instance_id);
+    let minecraft_dir = detected
+        .minecraft_dir(kind, root, instance_id)
+        .context("No se pudo resolver la carpeta de la instancia")?;
 
-    report(Progress::Working("Consultando actualizaciones del pack…".into(), None));
+    report(Progress::Working(
+        "Consultando actualizaciones del pack…".into(),
+        None,
+    ));
     let pack = Pack::refresh(root).or_else(|_| Pack::cached(root))?;
 
     let (mc_ver, fabric_ver, rp_zip) = if let Some(pack) = &pack {
@@ -145,44 +163,114 @@ pub fn sync_instance(
         )
     };
 
+    let server_addr = effective_server(pack.as_ref());
+    validate_server_addr(&server_addr)?;
+
     report(Progress::Working(
-        format!("Configurando instancia {instance_id} en Prism Launcher…"),
+        format!("Configurando instancia {instance_id} en {}…", kind.name()),
         Some(1.0),
     ));
-    prism::ensure_instance_files(
-        &instance_dir,
-        INSTANCE_DISPLAY_NAME,
-        mc_ver,
-        fabric_ver,
-        settings,
-        rp_zip.as_deref(),
-    )?;
 
-    Ok((prism, pack))
+    match kind {
+        LauncherKind::Prism => {
+            let prism = detected
+                .prism
+                .as_ref()
+                .context("Prism Launcher no disponible")?;
+            prism::ensure_instance_files(
+                &prism.instance_dir(instance_id),
+                INSTANCE_DISPLAY_NAME,
+                mc_ver,
+                fabric_ver,
+                settings,
+                rp_zip.as_deref(),
+                Some(&server_addr),
+            )?;
+        }
+        LauncherKind::Official => {
+            let official = detected
+                .official
+                .as_ref()
+                .context("Minecraft Launcher no disponible")?;
+            official.ensure_instance_files(
+                root,
+                instance_id,
+                INSTANCE_DISPLAY_NAME,
+                mc_ver,
+                fabric_ver,
+                settings,
+                rp_zip.as_deref(),
+                Some(&server_addr),
+            )?;
+        }
+        LauncherKind::CurseForge => {
+            let cf = detected
+                .curseforge
+                .as_ref()
+                .context("CurseForge no disponible")?;
+            cf.ensure_instance_files(
+                root,
+                instance_id,
+                INSTANCE_DISPLAY_NAME,
+                mc_ver,
+                fabric_ver,
+                settings,
+                rp_zip.as_deref(),
+                Some(&server_addr),
+            )?;
+        }
+    }
+
+    Ok((detected, kind, pack))
 }
 
-/// Syncs the Prism instance and immediately launches it (optionally joining the SMP server).
-pub fn play_via_prism(
+/// Syncs the instance into the active launcher bridge and launches it (1-click direct in Prism,
+/// or opens Minecraft Launcher / CurseForge with the synced profile ready).
+pub fn play_via_bridge(
     root: &Path,
     settings: &Settings,
     report: Report,
-) -> Result<Option<Pack>> {
-    let (prism, pack) = sync_instance(root, settings, false, report.clone())?;
+) -> Result<(DetectedLaunchers, LaunchOutcome, Option<Pack>)> {
+    let (detected, kind, pack) = sync_instance(root, settings, false, report.clone())?;
     let server = settings.auto_connect.then(|| effective_server(pack.as_ref()));
     if let Some(addr) = &server {
-        ensure!(
-            !addr.is_empty()
-                && addr.len() <= 255
-                && addr
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-:[]".contains(&byte)),
-            "Dirección de servidor inválida"
-        );
+        validate_server_addr(addr)?;
     }
-    report(Progress::Working(
-        "Iniciando instancia en Prism Launcher…".into(),
-        None,
-    ));
-    prism.launch_instance(&settings.prism_instance, server.as_deref())?;
-    Ok(pack)
+
+    let outcome = match kind {
+        LauncherKind::Prism => {
+            report(Progress::Working(
+                "Iniciando instancia en Prism Launcher…".into(),
+                None,
+            ));
+            detected
+                .prism
+                .as_ref()
+                .context("Prism Launcher no disponible")?
+                .launch_instance(&settings.prism_instance, server.as_deref())?;
+            LaunchOutcome::DirectLaunched(LauncherKind::Prism)
+        }
+        LauncherKind::Official | LauncherKind::CurseForge => {
+            report(Progress::Working(
+                format!("Abriendo {}…", kind.name()),
+                None,
+            ));
+            detected.open_launcher(kind)?;
+            LaunchOutcome::OpenedLauncher(kind)
+        }
+    };
+
+    Ok((detected, outcome, pack))
+}
+
+fn validate_server_addr(addr: &str) -> Result<()> {
+    ensure!(
+        !addr.is_empty()
+            && addr.len() <= 255
+            && addr
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-:[]".contains(&byte)),
+        "Dirección de servidor inválida"
+    );
+    Ok(())
 }

@@ -2,22 +2,24 @@
 
 > **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.**
 
-Cross-platform, native Rust/[GPUI](https://www.gpui.rs/) **instance updater and Prism Launcher bridge** for the **Dreamsborne** community (Minecraft: Java Edition).
+Cross-platform, native Rust/[GPUI](https://www.gpui.rs/) **instance updater and multi-launcher bridge** for the **Dreamsborne** community (Minecraft: Java Edition).
 
 ## How It Works
 
-Instead of duplicating Microsoft OAuth or re-downloading Minecraft itself, Dreamsborne Launcher works hand-in-hand with [Prism Launcher](https://prismlauncher.org/):
+Instead of duplicating Microsoft OAuth or touching another launcher's credentials, Dreamsborne Launcher synchronizes an isolated `Dreamsborne-SMP` Fabric instance into whichever supported launcher you already use:
 
-1. **Detects Prism Launcher** automatically on **Windows**, **macOS**, and **Linux** (including portable installs and Linux Flatpak).
-2. **Creates & synchronizes the `Dreamsborne-SMP` instance** inside Prism (`mmc-pack.json` for Minecraft + Fabric, `instance.cfg` for RAM and resource-pack JVM property, preserving user playtime and custom Prism settings).
-3. **Verifies every file cryptographically:** Fetches a signed **Ed25519** `pack.json` manifest from Dreamsborne's HTTPS server, downloads only changed deltas into a **SHA-256** content-addressed cache, updates `mods/` (including user-toggled optional mods), pre-syncs the merged **Resource Pack** (`SHA-256` + `SHA-1`), and syncs `shaderpacks/` & `config/` with `managed` vs. `default_once` policies so personal keybinds/settings are never overwritten.
-4. **One-click launch:** Clicking **Play** runs `prismlauncher -l Dreamsborne-SMP -s <server>`, launching straight into the server using your legitimate Microsoft account already signed into Prism Launcher.
+1. **Detects installed launchers automatically** across **Windows**, **macOS**, and **Linux** (requiring at least 1):
+   - **[Prism Launcher](https://prismlauncher.org/) *(Recommended)*** — 1-click direct launch (`prismlauncher -l Dreamsborne-SMP -s <server>`), portable + Flatpak aware, preserving user playtime and Prism settings.
+   - **Official Minecraft Launcher** — creates an isolated `Dreamsborne SMP` Fabric profile (`launcher_profiles.json` + Fabric Meta version JSON) with its own `gameDir` so your vanilla `.minecraft` stays untouched.
+   - **[CurseForge App](https://www.curseforge.com/download/app)** — creates & syncs a Fabric `Dreamsborne SMP` instance (`minecraftinstance.json` + agent registry) without disturbing your other modpacks.
+2. **Verifies every file cryptographically:** Fetches a signed **Ed25519** `pack.json` manifest from Dreamsborne's HTTPS server, downloads only changed deltas into a **SHA-256** content-addressed cache, updates `mods/` (including user-toggled optional mods), pre-syncs the merged **Resource Pack** (`SHA-256` + `SHA-1`), and syncs `shaderpacks/` & `config/` with `managed` vs. `default_once` policies.
+3. **Clean built-in uninstaller:** Settings includes a two-step **Uninstall Dreamsborne** option that removes the launcher, its local cache, and only the Dreamsborne instances created across Prism, Official Minecraft Launcher, and CurseForge—leaving all other profiles, worlds, and accounts untouched.
 
 ### Key Features
 
-- **Zero Auth Friction & Zero Redistribution:** Prism Launcher handles official Microsoft authentication and Mojang/Fabric downloads. This public repository contains only the updater/bridge source code—zero mod JARs, zero Mojang assets, zero telemetry.
+- **Zero Auth Friction & Zero Redistribution:** Your chosen launcher handles official Microsoft authentication and Mojang/Fabric downloads. This public repository contains only the updater/bridge source code—zero mod JARs, zero Mojang assets, zero telemetry.
 - **Private Pack Hosting + Modrinth:** Open-source third-party mods download directly from their official HTTPS URLs (e.g., Modrinth); Dreamsborne first-party content is served privately from Dreamsborne's own HTTPS host (never exposed in GitHub Releases).
-- **Minimalist Twilight GPUI Interface:** Live server status ping, patch notes, RAM presets (`4–12 GB`), bilingual UI (**Español** / **English**), optional mod toggles, auto-join toggle (`-s`), one-click **Verify & Repair**, and quick `latest.log` access.
+- **Pixel-Art Desktop GPUI Interface:** Crisp pixel-bevel buttons and 16×16 icons, optional user-supplied `banner.png`, live server ping, patch notes, RAM presets (`4–12 GB`), bilingual UI (**Español** / **English**), optional mod toggles, auto-join toggle (`-s`), one-click **Verify & Repair**, and quick `latest.log` access.
 - **Self-Updating Native Binary:** Signed multi-platform `launcher.json` self-updates via `self-replace`.
 
 ## Building from Source

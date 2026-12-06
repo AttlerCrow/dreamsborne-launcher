@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bridge;
 mod files;
 mod game;
 mod pack;
@@ -12,6 +13,7 @@ mod update;
 use std::{
     fs::{File, OpenOptions, TryLockError},
     path::Path,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -29,13 +31,13 @@ fn main() {
 fn run() -> Result<()> {
     let root = game::data_dir()?;
     let arg = std::env::args_os().nth(1);
-    let _instance = lock(
+    let instance_lock = Arc::new(Mutex::new(Some(lock(
         &root,
         arg.as_deref() == Some(std::ffi::OsStr::new("--after-update")),
-    )?;
+    )?)));
     let pack = pack::Pack::cached(&root).ok().flatten();
     let settings = settings::Settings::load(&root);
-    ui::launch_app(root, pack, settings);
+    ui::launch_app(root, pack, settings, instance_lock);
     Ok(())
 }
 

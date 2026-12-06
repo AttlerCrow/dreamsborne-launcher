@@ -1,5 +1,6 @@
 use std::{
     borrow::Cow,
+    fs::File,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
@@ -13,10 +14,11 @@ use gpui::{
 };
 
 use crate::{
-    game::{self, Progress},
+    bridge::{self, DetectedLaunchers},
+    game::{self, LaunchOutcome, Progress},
     pack::Pack,
-    prism::{self, PRISM_DOWNLOAD_URL, PrismInstallation},
-    settings::{Language, RAM_PRESETS_GB, Settings},
+    prism::PRISM_DOWNLOAD_URL,
+    settings::{Language, LauncherKind, RAM_PRESETS_GB, Settings},
     status::{self, ServerStatus},
     update::{self, ReadyUpdate},
 };
@@ -44,6 +46,13 @@ const GREEN_TOP: u32 = 0x6ad14e;
 const GREEN_BOTTOM: u32 = 0x205214;
 const GREEN_BORDER_HOVER: u32 = 0x9cf584;
 
+const RED_FACE: u32 = 0x9e2b2b;
+const RED_FACE_HOVER: u32 = 0xbf3737;
+const RED_TOP: u32 = 0xd95b5b;
+const RED_BOTTOM: u32 = 0x5c1717;
+const RED_BORDER_HOVER: u32 = 0xf58c8c;
+const RED_TEXT_SHADOW: u32 = 0x400f0f;
+
 const TEXT: u32 = 0xf4f4f4;
 const TEXT_SHADOW: u32 = 0x141414;
 const GREEN_TEXT_SHADOW: u32 = 0x183d0e;
@@ -67,12 +76,15 @@ impl AssetSource for Icons {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let bytes: Option<&'static [u8]> = match path {
             "icons/prism.png" => Some(include_bytes!("../assets/icons/prism.png")),
+            "icons/official.png" => Some(include_bytes!("../assets/icons/official.png")),
+            "icons/curseforge.png" => Some(include_bytes!("../assets/icons/curseforge.png")),
             "icons/smp.png" => Some(include_bytes!("../assets/icons/smp.png")),
             "icons/rpg.png" => Some(include_bytes!("../assets/icons/rpg.png")),
             "icons/news.png" => Some(include_bytes!("../assets/icons/news.png")),
             "icons/settings.png" => Some(include_bytes!("../assets/icons/settings.png")),
             "icons/folder.png" => Some(include_bytes!("../assets/icons/folder.png")),
             "icons/sync.png" => Some(include_bytes!("../assets/icons/sync.png")),
+            "icons/trash.png" => Some(include_bytes!("../assets/icons/trash.png")),
             _ => None,
         };
         Ok(bytes.map(Cow::Borrowed))
@@ -81,12 +93,15 @@ impl AssetSource for Icons {
     fn list(&self, _path: &str) -> Result<Vec<SharedString>> {
         Ok(vec![
             "icons/prism.png".into(),
+            "icons/official.png".into(),
+            "icons/curseforge.png".into(),
             "icons/smp.png".into(),
             "icons/rpg.png".into(),
             "icons/news.png".into(),
             "icons/settings.png".into(),
             "icons/folder.png".into(),
             "icons/sync.png".into(),
+            "icons/trash.png".into(),
         ])
     }
 }
@@ -97,6 +112,13 @@ enum Page {
     Installation,
     News,
     Settings,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ButtonTone {
+    Stone,
+    Green,
+    Danger,
 }
 
 #[derive(Default)]
@@ -128,12 +150,14 @@ pub struct Launcher {
     banner_path: Option<PathBuf>,
     pack: Option<Pack>,
     settings: Settings,
-    prism: Option<PrismInstallation>,
+    detected: DetectedLaunchers,
+    instance_lock: Arc<Mutex<Option<File>>>,
     page: Page,
     session: Session,
     updates: Updates,
     ping: PingState,
     refreshing_pack: bool,
+    confirm_uninstall: bool,
 }
 
 impl Launcher {
@@ -141,24 +165,24 @@ impl Launcher {
         root: PathBuf,
         pack: Option<Pack>,
         settings: Settings,
+        instance_lock: Arc<Mutex<Option<File>>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let prism = prism::detect(
-            settings.prism_exe.as_deref(),
-            settings.prism_data_dir.as_deref(),
-        );
+        let detected = DetectedLaunchers::detect(&settings);
         let banner_path = find_custom_banner(&root);
         let mut launcher = Self {
             root,
             banner_path,
             pack,
             settings,
-            prism,
+            detected,
+            instance_lock,
             page: Page::Play,
             session: Session::Idle,
             updates: Updates::Off,
             ping: PingState::Checking,
             refreshing_pack: false,
+            confirm_uninstall: false,
         };
 
         if update::enabled() {
@@ -182,6 +206,10 @@ impl Launcher {
         }
     }
 
+    fn active_launcher(&self) -> Option<LauncherKind> {
+        self.detected.active_kind(self.settings.preferred_launcher)
+    }
+
     fn busy(&self) -> bool {
         matches!(self.session, Session::Working(..)) || matches!(self.updates, Updates::Applying)
     }
@@ -195,22 +223,22 @@ impl Launcher {
         }
     }
 
-    fn redetect_prism(&mut self, cx: &mut Context<Self>) {
-        self.prism = prism::detect(
-            self.settings.prism_exe.as_deref(),
-            self.settings.prism_data_dir.as_deref(),
-        );
+    fn redetect_launchers(&mut self, cx: &mut Context<Self>) {
+        self.detected = DetectedLaunchers::detect(&self.settings);
         self.banner_path = find_custom_banner(&self.root);
-        self.session = if self.prism.is_some() {
-            Session::Notice(
-                self.t("Prism Launcher detectado", "Prism Launcher detected")
-                    .into(),
-            )
+        let count = self.detected.installed_count();
+        self.session = if let Some(active) = self.active_launcher() {
+            Session::Notice(match self.lang() {
+                Language::Es => {
+                    format!("{count} launcher(s) detectado(s) · Activo: {}", active.name())
+                }
+                Language::En => format!("{count} launcher(s) detected · Active: {}", active.name()),
+            })
         } else {
             Session::Failed(
                 self.t(
-                    "No se encontró Prism Launcher en este equipo",
-                    "Prism Launcher was not found on this machine",
+                    "No se encontró Prism, Minecraft Launcher ni CurseForge en este equipo",
+                    "Prism, Minecraft Launcher, and CurseForge were not found on this machine",
                 )
                 .into(),
             )
@@ -218,12 +246,26 @@ impl Launcher {
         cx.notify();
     }
 
-    fn open_prism(&mut self, cx: &mut Context<Self>) {
-        let Some(prism) = &self.prism else {
+    fn select_launcher(&mut self, kind: LauncherKind, cx: &mut Context<Self>) {
+        if !self.detected.is_installed(kind) {
+            let _ = open::that_detached(kind.download_url());
+            return;
+        }
+        self.settings.preferred_launcher = Some(kind);
+        self.save_settings();
+        self.session = Session::Notice(match self.lang() {
+            Language::Es => format!("Puente activo cambiado a {}", kind.name()),
+            Language::En => format!("Active bridge switched to {}", kind.name()),
+        });
+        cx.notify();
+    }
+
+    fn open_active_launcher(&mut self, cx: &mut Context<Self>) {
+        let Some(kind) = self.active_launcher() else {
             let _ = open::that_detached(PRISM_DOWNLOAD_URL);
             return;
         };
-        if let Err(error) = prism.open_prism() {
+        if let Err(error) = self.detected.open_launcher(kind) {
             self.session = Session::Failed(format!("{error:#}"));
             cx.notify();
         }
@@ -282,18 +324,20 @@ impl Launcher {
     }
 
     fn play(&mut self, cx: &mut Context<Self>) {
-        if self.prism.is_none() {
+        let Some(active) = self.active_launcher() else {
             let _ = open::that_detached(PRISM_DOWNLOAD_URL);
             return;
-        }
+        };
         if self.busy() {
             return;
         }
         let settings = self.settings.clone();
         let root = self.root.clone();
         self.session = Session::Working(
-            self.t("Preparando instancia en Prism…", "Preparing Prism instance…")
-                .into(),
+            match self.lang() {
+                Language::Es => format!("Preparando instancia en {}…", active.name()),
+                Language::En => format!("Preparing instance in {}…", active.name()),
+            },
             None,
         );
         cx.notify();
@@ -301,7 +345,7 @@ impl Launcher {
         let latest = Arc::new(Mutex::new(None));
         let send = latest.clone();
         let work = cx.background_spawn(async move {
-            game::play_via_prism(
+            game::play_via_bridge(
                 &root,
                 &settings,
                 Arc::new(move |event| {
@@ -342,22 +386,33 @@ impl Launcher {
                     }
                 };
                 let _ = this.update(cx, |view, cx| {
-                    view.prism = prism::detect(
-                        view.settings.prism_exe.as_deref(),
-                        view.settings.prism_data_dir.as_deref(),
-                    );
                     view.session = match result {
-                        Ok(pack) => {
+                        Ok((detected, outcome, pack)) => {
+                            view.detected = detected;
                             if let Some(pack) = pack {
                                 view.pack = Some(pack);
                             }
-                            Session::Notice(
-                                view.t(
-                                    "Instancia lanzada en Prism Launcher",
-                                    "Instance launched in Prism Launcher",
-                                )
-                                .into(),
-                            )
+                            let msg = match outcome {
+                                LaunchOutcome::DirectLaunched(kind) => match view.lang() {
+                                    Language::Es => {
+                                        format!("Instancia lanzada en {}", kind.name())
+                                    }
+                                    Language::En => {
+                                        format!("Instance launched in {}", kind.name())
+                                    }
+                                },
+                                LaunchOutcome::OpenedLauncher(kind) => match view.lang() {
+                                    Language::Es => format!(
+                                        "Dreamsborne SMP listo en {} · pulsa Jugar allí",
+                                        kind.name()
+                                    ),
+                                    Language::En => format!(
+                                        "Dreamsborne SMP synced in {} · click Play there",
+                                        kind.name()
+                                    ),
+                                },
+                            };
+                            Session::Notice(msg)
                         }
                         Err(error) => Session::Failed(format!("{error:#}")),
                     };
@@ -440,25 +495,31 @@ impl Launcher {
                 };
                 let _ = this.update(cx, |view, cx| {
                     view.session = match result {
-                        Ok((prism, pack)) => {
-                            view.prism = Some(prism);
+                        Ok((detected, kind, pack)) => {
+                            view.detected = detected;
                             let notice = match pack {
                                 Some(p) => {
                                     let rev = p.revision;
                                     view.pack = Some(p);
                                     match view.lang() {
-                                        Language::Es => {
-                                            format!("Instancia actualizada (rev. {rev})")
-                                        }
-                                        Language::En => format!("Instance updated (rev. {rev})"),
+                                        Language::Es => format!(
+                                            "Instancia actualizada en {} (rev. {rev})",
+                                            kind.name()
+                                        ),
+                                        Language::En => format!(
+                                            "Instance updated in {} (rev. {rev})",
+                                            kind.name()
+                                        ),
                                     }
                                 }
-                                None => view
-                                    .t(
-                                        "Instancia sincronizada en Prism",
-                                        "Instance synced in Prism",
-                                    )
-                                    .to_owned(),
+                                None => match view.lang() {
+                                    Language::Es => {
+                                        format!("Instancia sincronizada en {}", kind.name())
+                                    }
+                                    Language::En => {
+                                        format!("Instance synced in {}", kind.name())
+                                    }
+                                },
                             };
                             Session::Notice(notice)
                         }
@@ -468,6 +529,48 @@ impl Launcher {
                 });
                 return;
             }
+        })
+        .detach();
+    }
+
+    fn uninstall_launcher(&mut self, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        self.confirm_uninstall = false;
+        let root = self.root.clone();
+        let settings = self.settings.clone();
+        let detected = DetectedLaunchers::detect(&settings);
+        let lock = self.instance_lock.clone();
+
+        self.session = Session::Working(
+            self.t(
+                "Limpiando instancias y desinstalando Dreamsborne…",
+                "Cleaning instances and uninstalling Dreamsborne…",
+            )
+            .into(),
+            None,
+        );
+        cx.notify();
+
+        let work = cx.background_spawn(async move {
+            bridge::uninstall_everything(&root, &settings, &detected)?;
+            if let Ok(mut guard) = lock.lock() {
+                *guard = None;
+            }
+            bridge::schedule_self_delete(&root)?;
+            Ok::<(), anyhow::Error>(())
+        });
+
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |view, cx| match result {
+                Ok(()) => cx.quit(),
+                Err(error) => {
+                    view.session = Session::Failed(format!("{error:#}"));
+                    cx.notify();
+                }
+            });
         })
         .detach();
     }
@@ -514,7 +617,7 @@ impl Launcher {
     }
 
     fn show_instance_folder(&mut self, cx: &mut Context<Self>) {
-        let target = game::instance_folder(&self.settings)
+        let target = game::instance_folder(&self.root, &self.settings, &self.detected)
             .filter(|p| p.exists())
             .unwrap_or_else(|| self.root.clone());
         if let Err(error) = open::that_detached(&target) {
@@ -527,10 +630,13 @@ impl Launcher {
     }
 
     fn open_latest_log(&mut self, cx: &mut Context<Self>) {
-        let Some(log) = game::latest_log_path(&self.settings) else {
+        let Some(log) = game::latest_log_path(&self.root, &self.settings, &self.detected) else {
             self.session = Session::Failed(
-                self.t("No se encontró Prism Launcher", "Prism Launcher not found")
-                    .into(),
+                self.t(
+                    "No se encontró ningún launcher compatible",
+                    "No compatible launcher detected",
+                )
+                .into(),
             );
             cx.notify();
             return;
@@ -577,6 +683,19 @@ fn pixel_dot(color: u32) -> Div {
         .border_1()
         .border_color(rgb(PIXEL_OUTLINE))
         .bg(rgb(color))
+}
+
+fn pixel_badge(text: &'static str, bg_color: u32) -> Div {
+    div()
+        .px_2()
+        .py(px(1.))
+        .border_1()
+        .border_color(rgb(PIXEL_OUTLINE))
+        .bg(rgb(bg_color))
+        .text_size(px(10.))
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(TEXT))
+        .child(text)
 }
 
 fn pixel_panel() -> Div {
@@ -653,27 +772,34 @@ fn shadow_text(
 fn pixel_button(
     id: impl Into<gpui::ElementId>,
     text: impl Into<SharedString>,
-    green: bool,
+    tone: ButtonTone,
     icon: Option<&'static str>,
 ) -> Stateful<Div> {
-    let (face, hover_face, top, bottom, hover_border, shadow) = if green {
-        (
+    let (face, hover_face, top, bottom, hover_border, shadow) = match tone {
+        ButtonTone::Green => (
             GREEN_FACE,
             GREEN_FACE_HOVER,
             GREEN_TOP,
             GREEN_BOTTOM,
             GREEN_BORDER_HOVER,
             GREEN_TEXT_SHADOW,
-        )
-    } else {
-        (
+        ),
+        ButtonTone::Danger => (
+            RED_FACE,
+            RED_FACE_HOVER,
+            RED_TOP,
+            RED_BOTTOM,
+            RED_BORDER_HOVER,
+            RED_TEXT_SHADOW,
+        ),
+        ButtonTone::Stone => (
             STONE_FACE,
             STONE_FACE_HOVER,
             STONE_TOP,
             STONE_BOTTOM,
             BORDER_HOVER,
             TEXT_SHADOW,
-        )
+        ),
     };
     let text_str: SharedString = text.into();
 
@@ -704,7 +830,7 @@ fn pixel_button(
         .child(div().h(px(3.)).w_full().bg(rgb(bottom)))
 }
 
-/// Chunky signature pixel-art PLAY button (black 2px outer border, 2px top highlight,
+/// Chunky signature pixel-art PLAY button (black 2px outer border, 3px top highlight,
 /// 4px bottom bevel shadow, crisp pixel drop-shadow text, and bright emerald hover frame).
 fn pixel_play_button(id: &'static str, text: &'static str, enabled: bool) -> Stateful<Div> {
     if enabled {
@@ -916,20 +1042,31 @@ fn sidebar_footer_row(
 
 impl Launcher {
     fn sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let (prism_dot, prism_sub) = match &self.prism {
-            Some(p) if p.instance_exists(&self.settings.prism_instance) => (
-                ONLINE_DOT,
-                self.t("Puente listo · Abrir", "Bridge ready · Open"),
-            ),
-            Some(_) => (ONLINE_DOT, self.t("Detectado · Abrir", "Detected · Open")),
+        let active = self.active_launcher();
+        let (bridge_icon, bridge_title, bridge_dot, bridge_sub) = match active {
+            Some(kind) => {
+                let exists = self.detected.instance_exists(
+                    kind,
+                    &self.root,
+                    &self.settings.prism_instance,
+                );
+                let sub = if exists {
+                    self.t("Puente listo · Abrir", "Bridge ready · Open")
+                } else {
+                    self.t("Detectado · Abrir", "Detected · Open")
+                };
+                (kind.icon_asset(), kind.name(), ONLINE_DOT, sub)
+            }
             None => (
+                "icons/prism.png",
+                "Prism Launcher",
                 WARN,
-                self.t("No instalado · Descargar", "Not installed · Download"),
+                self.t("Instalar puente", "Install bridge"),
             ),
         };
 
-        let top_prism = div()
-            .id("sidebar-prism")
+        let top_bridge = div()
+            .id("sidebar-bridge")
             .cursor_pointer()
             .w_full()
             .h(px(64.))
@@ -940,7 +1077,7 @@ impl Launcher {
             .border_b_2()
             .border_color(rgb(PIXEL_OUTLINE))
             .hover(|s| s.bg(rgb(BG_HOVER)))
-            .on_click(cx.listener(|this, _, _, cx| this.open_prism(cx)))
+            .on_click(cx.listener(|this, _, _, cx| this.open_active_launcher(cx)))
             .child(
                 div()
                     .relative()
@@ -948,13 +1085,13 @@ impl Launcher {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(pixel_icon("icons/prism.png", 26.))
+                    .child(pixel_icon(bridge_icon, 26.))
                     .child(
                         div()
                             .absolute()
                             .bottom_0()
                             .right_0()
-                            .child(pixel_dot(prism_dot)),
+                            .child(pixel_dot(bridge_dot)),
                     ),
             )
             .child(
@@ -968,9 +1105,9 @@ impl Launcher {
                             .text_sm()
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(TEXT))
-                            .child("Prism Launcher"),
+                            .child(bridge_title),
                     )
-                    .child(caption(prism_sub, MUTED)),
+                    .child(caption(bridge_sub, MUTED)),
             );
 
         div()
@@ -987,7 +1124,7 @@ impl Launcher {
                 div()
                     .flex()
                     .flex_col()
-                    .child(top_prism)
+                    .child(top_bridge)
                     .child(
                         sidebar_row(
                             "inst-smp",
@@ -1042,6 +1179,7 @@ impl Launcher {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.page = Page::Settings;
+                            this.confirm_uninstall = false;
                             cx.notify();
                         })),
                     )
@@ -1149,6 +1287,7 @@ impl Launcher {
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.page = Page::Settings;
+                                    this.confirm_uninstall = false;
                                     cx.notify();
                                 })),
                             ),
@@ -1192,7 +1331,7 @@ impl Launcher {
                     pixel_button(
                         "retry-update",
                         self.t("Reintentar update", "Retry update"),
-                        false,
+                        ButtonTone::Stone,
                         None,
                     )
                     .tooltip(move |_, cx| cx.new(|_| Tooltip(error.clone())).into())
@@ -1201,7 +1340,8 @@ impl Launcher {
             }
             Updates::Ready(update) => {
                 let text = format!("{} v{}", self.t("Actualizar", "Update"), update.version());
-                let control = pixel_button("apply-update", text, true, Some("icons/sync.png"));
+                let control =
+                    pixel_button("apply-update", text, ButtonTone::Green, Some("icons/sync.png"));
                 row.child(if self.busy() {
                     control.opacity(0.5)
                 } else {
@@ -1281,7 +1421,7 @@ impl Launcher {
     }
 
     fn play_strip(&self, cx: &mut Context<Self>) -> Div {
-        let has_prism = self.prism.is_some();
+        let active = self.active_launcher();
         let needs_update = self
             .pack
             .as_ref()
@@ -1291,18 +1431,34 @@ impl Launcher {
             Session::Working(line, fraction) => (line.clone(), TEXT, *fraction),
             Session::Failed(line) => (line.clone(), ERROR, None),
             Session::Notice(line) => (line.clone(), ONLINE_DOT, None),
-            Session::Idle if !has_prism => (
-                self.t("Instala Prism Launcher para jugar", "Install Prism Launcher to play")
-                    .to_owned(),
+            Session::Idle if active.is_none() => (
+                self.t(
+                    "Instala Prism (Recomendado), Minecraft Launcher o CurseForge",
+                    "Install Prism (Recommended), Minecraft Launcher, or CurseForge",
+                )
+                .to_owned(),
                 WARN,
                 None,
             ),
-            Session::Idle => (game::effective_server(self.pack.as_ref()), MUTED, None),
+            Session::Idle => {
+                let kind = active.expect("checked above");
+                (
+                    format!("{} · {}", kind.name(), game::effective_server(self.pack.as_ref())),
+                    MUTED,
+                    None,
+                )
+            }
         };
 
         let (cta_label, cta_enabled) = match self.session {
             Session::Working(..) => (self.t("ACTUALIZANDO…", "UPDATING…"), false),
-            _ if !has_prism => (self.t("INSTALAR PRISM", "INSTALL PRISM"), true),
+            _ if active.is_none() => (self.t("INSTALAR PRISM", "INSTALL PRISM"), true),
+            _ if active.is_some_and(|k| !k.supports_direct_launch()) && needs_update => {
+                (self.t("ACTUALIZAR Y ABRIR", "UPDATE & OPEN"), true)
+            }
+            _ if active.is_some_and(|k| !k.supports_direct_launch()) => {
+                (self.t("SINCRONIZAR Y ABRIR", "SYNC & OPEN"), true)
+            }
             _ if needs_update => (self.t("ACTUALIZAR Y JUGAR", "UPDATE & PLAY"), true),
             _ => (self.t("JUGAR", "PLAY"), true),
         };
@@ -1311,16 +1467,25 @@ impl Launcher {
             btn.on_click(cx.listener(|this, _, _, cx| this.play(cx)))
         });
 
+        let bridge_icon = active.map_or("icons/smp.png", LauncherKind::icon_asset);
         let version_box = div()
+            .id("strip-bridge-box")
+            .cursor_pointer()
             .px_3()
             .py_2()
             .bg(rgb(0x181818))
             .border_2()
             .border_color(rgb(PIXEL_OUTLINE))
+            .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(BORDER_HOVER)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.page = Page::Settings;
+                this.confirm_uninstall = false;
+                cx.notify();
+            }))
             .flex()
             .items_center()
             .gap_3()
-            .child(pixel_icon("icons/smp.png", 22.))
+            .child(pixel_icon(bridge_icon, 22.))
             .child(
                 div()
                     .flex_1()
@@ -1371,7 +1536,7 @@ impl Launcher {
                                     } else {
                                         self.t("Actualizar", "Update")
                                     },
-                                    false,
+                                    ButtonTone::Stone,
                                     Some("icons/sync.png"),
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1409,6 +1574,9 @@ impl Launcher {
     }
 
     fn lower_feed(&self, cx: &mut Context<Self>) -> Div {
+        let active_name = self
+            .active_launcher()
+            .map_or("Prism Launcher", LauncherKind::name);
         let pack_summary = match &self.pack {
             Some(p) => format!(
                 "{} mods{} · Rev. {}",
@@ -1420,12 +1588,10 @@ impl Launcher {
                 },
                 p.revision
             ),
-            None => self
-                .t(
-                    "Instancia lista para sincronizar en Prism Launcher.",
-                    "Instance ready to sync into Prism Launcher.",
-                )
-                .to_owned(),
+            None => match self.lang() {
+                Language::Es => format!("Instancia lista para sincronizar en {active_name}."),
+                Language::En => format!("Instance ready to sync into {active_name}."),
+            },
         };
 
         let changelog = self
@@ -1537,7 +1703,10 @@ impl Launcher {
     }
 
     fn installation_page(&self, cx: &mut Context<Self>) -> Div {
-        let folder_hint = game::instance_folder(&self.settings)
+        let active_name = self
+            .active_launcher()
+            .map_or("Prism Launcher", LauncherKind::name);
+        let folder_hint = game::instance_folder(&self.root, &self.settings, &self.detected)
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "PrismLauncher/instances/Dreamsborne-SMP".to_owned());
 
@@ -1559,7 +1728,7 @@ impl Launcher {
                             .flex()
                             .flex_col()
                             .child(section_title(self.t("Instalación", "Installation")))
-                            .child(caption(folder_hint, MUTED)),
+                            .child(caption(format!("{active_name} · {folder_hint}"), MUTED)),
                     )
                     .child(
                         div()
@@ -1569,7 +1738,7 @@ impl Launcher {
                                 pixel_button(
                                     "inst-repair",
                                     self.t("Verificar y reparar", "Verify & Repair"),
-                                    true,
+                                    ButtonTone::Green,
                                     Some("icons/sync.png"),
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1580,7 +1749,7 @@ impl Launcher {
                                 pixel_button(
                                     "inst-log",
                                     self.t("Último log", "Latest Log"),
-                                    false,
+                                    ButtonTone::Stone,
                                     Some("icons/news.png"),
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1679,10 +1848,14 @@ impl Launcher {
                     pixel_box_body()
                         .gap_2()
                         .child(label(
-                            self.t(
-                                "Pulsa Actualizar para crear la instancia Dreamsborne-SMP (Minecraft 26.3 + Fabric 0.20.0) en Prism Launcher.",
-                                "Click Update to create the Dreamsborne-SMP instance (Minecraft 26.3 + Fabric 0.20.0) inside Prism Launcher.",
-                            ),
+                            match self.lang() {
+                                Language::Es => format!(
+                                    "Pulsa Actualizar para crear la instancia Dreamsborne-SMP (Minecraft 26.3 + Fabric 0.20.0) en {active_name}."
+                                ),
+                                Language::En => format!(
+                                    "Click Update to create the Dreamsborne-SMP instance (Minecraft 26.3 + Fabric 0.20.0) in {active_name}."
+                                ),
+                            },
                             MUTED,
                         ))
                         .child(caption(
@@ -1758,6 +1931,164 @@ impl Launcher {
             .child(self.play_strip(cx))
     }
 
+    fn bridge_selector(&self, cx: &mut Context<Self>) -> Div {
+        let active = self.active_launcher();
+        let mut rows = div().flex().flex_col().gap_2();
+
+        for kind in LauncherKind::ALL {
+            let installed = self.detected.is_installed(kind);
+            let is_active = active == Some(kind);
+            let sub = match (kind, installed) {
+                (LauncherKind::Prism, true) => {
+                    self.t("1 clic · entra directo al servidor", "1-click · joins server directly")
+                }
+                (LauncherKind::Official, true) => self.t(
+                    "Perfil aislado · abrir y pulsar Jugar",
+                    "Isolated profile · open and click Play",
+                ),
+                (LauncherKind::CurseForge, true) => self.t(
+                    "Instancia sincronizada · abrir y pulsar Play",
+                    "Synced instance · open and click Play",
+                ),
+                (_, false) => self.t("No instalado", "Not installed"),
+            };
+
+            let path_tip = self
+                .detected
+                .display_path(kind)
+                .unwrap_or_else(|| kind.download_url().to_owned());
+
+            let row_id = SharedString::from(format!("bridge-{kind:?}"));
+            let action_btn = if is_active {
+                pixel_badge(self.t("ACTIVO", "ACTIVE"), GREEN_FACE)
+            } else if installed {
+                pixel_badge(self.t("USAR", "USE"), STONE_FACE)
+            } else {
+                pixel_badge(self.t("INSTALAR", "INSTALL"), 0x2f2f2f)
+            };
+
+            rows = rows.child(
+                div()
+                    .id(row_id)
+                    .cursor_pointer()
+                    .bg(rgb(if is_active { BG_ACTIVE_ROW } else { BG_MAIN }))
+                    .border_2()
+                    .border_color(rgb(if is_active {
+                        ONLINE_DOT
+                    } else {
+                        PIXEL_OUTLINE
+                    }))
+                    .hover(move |s| {
+                        s.bg(rgb(BG_HOVER))
+                            .border_color(rgb(if is_active {
+                                GREEN_BORDER_HOVER
+                            } else {
+                                BORDER_HOVER
+                            }))
+                    })
+                    .tooltip(move |_, cx| cx.new(|_| Tooltip(path_tip.clone())).into())
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_launcher(kind, cx)))
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .relative()
+                                    .size(px(26.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(!installed, |el| el.opacity(0.45))
+                                    .child(pixel_icon(kind.icon_asset(), 22.))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .bottom_0()
+                                            .right_0()
+                                            .child(pixel_dot(if installed {
+                                                ONLINE_DOT
+                                            } else {
+                                                SUBTLE
+                                            })),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(rgb(if installed {
+                                                        TEXT
+                                                    } else {
+                                                        MUTED
+                                                    }))
+                                                    .child(kind.name()),
+                                            )
+                                            .when(kind.is_recommended(), |el| {
+                                                el.child(pixel_badge(
+                                                    self.t("RECOMENDADO", "RECOMMENDED"),
+                                                    GREEN_FACE,
+                                                ))
+                                            }),
+                                    )
+                                    .child(caption(sub, if installed { MUTED } else { SUBTLE })),
+                            ),
+                    )
+                    .child(action_btn),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(caption(
+                        self.t(
+                            "Launcher puente (requiere al menos 1 instalado)",
+                            "Bridge launcher (requires at least 1 installed)",
+                        ),
+                        MUTED,
+                    ))
+                    .child(
+                        pixel_button(
+                            "settings-redetect",
+                            self.t("Re-detectar", "Re-detect"),
+                            ButtonTone::Stone,
+                            Some("icons/sync.png"),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.redetect_launchers(cx);
+                        })),
+                    ),
+            )
+            .child(rows)
+    }
+
     fn settings_page(&self, cx: &mut Context<Self>) -> Div {
         let ram_row = RAM_PRESETS_GB
             .iter()
@@ -1767,7 +2098,11 @@ impl Launcher {
                     pixel_button(
                         SharedString::from(format!("ram-{gb}")),
                         format!("{gb} GB"),
-                        selected,
+                        if selected {
+                            ButtonTone::Green
+                        } else {
+                            ButtonTone::Stone
+                        },
                         None,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1782,39 +2117,52 @@ impl Launcher {
             .flex()
             .gap_2()
             .child(
-                pixel_button("lang-es", "Español", self.lang() == Language::Es, None)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.settings.language = Language::Es;
-                        this.save_settings();
-                        cx.notify();
-                    })),
+                pixel_button(
+                    "lang-es",
+                    "Español",
+                    if self.lang() == Language::Es {
+                        ButtonTone::Green
+                    } else {
+                        ButtonTone::Stone
+                    },
+                    None,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.language = Language::Es;
+                    this.save_settings();
+                    cx.notify();
+                })),
             )
             .child(
-                pixel_button("lang-en", "English", self.lang() == Language::En, None)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.settings.language = Language::En;
-                        this.save_settings();
-                        cx.notify();
-                    })),
+                pixel_button(
+                    "lang-en",
+                    "English",
+                    if self.lang() == Language::En {
+                        ButtonTone::Green
+                    } else {
+                        ButtonTone::Stone
+                    },
+                    None,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.settings.language = Language::En;
+                    this.save_settings();
+                    cx.notify();
+                })),
             );
-
-        let prism_path = self
-            .prism
-            .as_ref()
-            .map(PrismInstallation::display_path)
-            .unwrap_or_else(|| self.t("No detectado", "Not detected").to_owned());
 
         let left = pixel_panel().flex_1().min_w_0().child(
             pixel_box_body()
                 .gap_4()
                 .child(section_title(self.t("Ajustes", "Settings")))
+                .child(self.bridge_selector(cx))
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .gap_2()
                         .child(caption(
-                            self.t("Memoria RAM (Prism)", "Memory (Prism)"),
+                            self.t("Memoria RAM de la instancia", "Instance Memory (RAM)"),
                             MUTED,
                         ))
                         .child(ram_row),
@@ -1835,7 +2183,7 @@ impl Launcher {
                                 ))
                                 .child(caption(
                                     self.t(
-                                        "Conectar automáticamente al abrir desde Prism (-s)",
+                                        "Conexión automática al abrir desde Prism (-s)",
                                         "Join the SMP server automatically via Prism (-s)",
                                     ),
                                     MUTED,
@@ -1849,7 +2197,11 @@ impl Launcher {
                                 } else {
                                     self.t("Desactivado", "Off")
                                 },
-                                self.settings.auto_connect,
+                                if self.settings.auto_connect {
+                                    ButtonTone::Green
+                                } else {
+                                    ButtonTone::Stone
+                                },
                                 None,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1862,39 +2214,27 @@ impl Launcher {
                 .child(
                     div()
                         .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(caption(self.t("Idioma", "Language"), MUTED))
-                        .child(lang_row),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(caption("Prism Launcher", MUTED))
-                        .child(caption(prism_path, SUBTLE))
+                        .items_center()
+                        .justify_between()
+                        .gap_4()
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .child(caption(self.t("Idioma", "Language"), MUTED))
+                                .child(lang_row),
+                        )
                         .child(
                             div()
                                 .flex()
                                 .gap_2()
-                                .flex_wrap()
-                                .child(
-                                    pixel_button(
-                                        "settings-redetect",
-                                        self.t("Re-detectar Prism", "Re-detect Prism"),
-                                        false,
-                                        Some("icons/prism.png"),
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.redetect_prism(cx);
-                                    })),
-                                )
                                 .child(
                                     pixel_button(
                                         "repair-pack",
                                         self.t("Verificar y reparar", "Verify & Repair"),
-                                        false,
+                                        ButtonTone::Stone,
                                         Some("icons/sync.png"),
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1905,7 +2245,7 @@ impl Launcher {
                                     pixel_button(
                                         "open-log",
                                         self.t("Último log", "Latest Log"),
-                                        false,
+                                        ButtonTone::Stone,
                                         Some("icons/news.png"),
                                     )
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1921,12 +2261,12 @@ impl Launcher {
             .as_ref()
             .map(Pack::optional_mods)
             .unwrap_or_default();
-        let mut right_body = pixel_box_body()
+        let mut opt_body = pixel_box_body()
             .gap_3()
             .child(section_title(self.t("Mods opcionales", "Optional Mods")));
 
         if optionals.is_empty() {
-            right_body = right_body.child(caption(
+            opt_body = opt_body.child(caption(
                 self.t(
                     "No hay mods opcionales en el pack actual.",
                     "No optional mods in the current pack.",
@@ -1967,7 +2307,11 @@ impl Launcher {
                                 } else {
                                     self.t("No", "Off")
                                 },
-                                enabled,
+                                if enabled {
+                                    ButtonTone::Green
+                                } else {
+                                    ButtonTone::Stone
+                                },
                                 None,
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1979,10 +2323,92 @@ impl Launcher {
                         ),
                 );
             }
-            right_body = right_body.child(list);
+            opt_body = opt_body.child(list);
         }
 
-        let right = pixel_panel().w(px(300.)).flex_none().child(right_body);
+        let uninstall_controls = if self.confirm_uninstall {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(caption(
+                    self.t(
+                        "¿Confirmar? Se borrarán las instancias de Dreamsborne en Prism, Oficial y CurseForge, más este launcher.",
+                        "Confirm? This removes Dreamsborne instances from Prism, Official, and CurseForge, plus this launcher.",
+                    ),
+                    WARN,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            pixel_button(
+                                "uninstall-confirm",
+                                self.t("Sí, desinstalar", "Yes, uninstall"),
+                                ButtonTone::Danger,
+                                Some("icons/trash.png"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.uninstall_launcher(cx);
+                            })),
+                        )
+                        .child(
+                            pixel_button(
+                                "uninstall-cancel",
+                                self.t("Cancelar", "Cancel"),
+                                ButtonTone::Stone,
+                                None,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_uninstall = false;
+                                cx.notify();
+                            })),
+                        ),
+                )
+        } else {
+            div().child(
+                pixel_button(
+                    "uninstall-request",
+                    self.t("Desinstalar launcher", "Uninstall launcher"),
+                    ButtonTone::Danger,
+                    Some("icons/trash.png"),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.confirm_uninstall = true;
+                    cx.notify();
+                })),
+            )
+        };
+
+        let uninstall_panel = pixel_panel().child(
+            pixel_box_body()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(TEXT))
+                        .child(self.t("Desinstalar Dreamsborne", "Uninstall Dreamsborne")),
+                )
+                .child(caption(
+                    self.t(
+                        "Elimina limpiamente este launcher, su caché y las instancias creadas en Prism, Minecraft Launcher y CurseForge. No toca tus otros perfiles ni cuentas.",
+                        "Cleanly removes this launcher, its cache, and the Dreamsborne instances created in Prism, Minecraft Launcher, and CurseForge. Leaves other profiles and accounts untouched.",
+                    ),
+                    MUTED,
+                ))
+                .child(uninstall_controls),
+        );
+
+        let right = div()
+            .w(px(300.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(pixel_panel().child(opt_body))
+            .child(uninstall_panel);
 
         div()
             .flex_1()
@@ -1991,11 +2417,14 @@ impl Launcher {
             .flex_col()
             .child(
                 div()
+                    .id("settings-scroll")
                     .flex_1()
                     .min_h_0()
+                    .overflow_y_scroll()
                     .bg(rgb(BG_MAIN))
                     .p_5()
                     .flex()
+                    .items_start()
                     .gap_4()
                     .child(left)
                     .child(right),
@@ -2059,7 +2488,12 @@ impl Render for Launcher {
     }
 }
 
-pub fn launch_app(root: PathBuf, pack: Option<Pack>, settings: Settings) {
+pub fn launch_app(
+    root: PathBuf,
+    pack: Option<Pack>,
+    settings: Settings,
+    instance_lock: Arc<Mutex<Option<File>>>,
+) {
     gpui_platform::application()
         .with_assets(Icons)
         .run(move |cx: &mut App| {
@@ -2080,7 +2514,7 @@ pub fn launch_app(root: PathBuf, pack: Option<Pack>, settings: Settings) {
                     }),
                     ..Default::default()
                 },
-                move |_, cx| cx.new(|cx| Launcher::new(root, pack, settings, cx)),
+                move |_, cx| cx.new(|cx| Launcher::new(root, pack, settings, instance_lock, cx)),
             );
             if let Err(error) = result {
                 eprintln!("No se pudo abrir Dreamsborne Launcher: {error:#}");
