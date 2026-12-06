@@ -3,7 +3,7 @@ use std::{
     fs::File,
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::Result;
@@ -126,6 +126,8 @@ enum Session {
     #[default]
     Idle,
     Working(String, Option<f32>),
+    Launching(Instant),
+    Running,
     Notice(String),
     Failed(String),
 }
@@ -191,8 +193,60 @@ impl Launcher {
         if Pack::updates_enabled() {
             launcher.refresh_pack(cx);
         }
+        if game::is_game_running(&launcher.root, &launcher.settings, &launcher.detected) {
+            launcher.session = Session::Running;
+        }
         launcher.refresh_ping(cx);
+        launcher.start_game_watcher(cx);
         launcher
+    }
+
+    fn start_game_watcher(&self, cx: &mut Context<Self>) {
+        const LAUNCH_GRACE: Duration = Duration::from_secs(30);
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                executor.timer(Duration::from_millis(750)).await;
+                let check = this.update(cx, |view, _| {
+                    game::game_lock_path(&view.root, &view.settings, &view.detected)
+                });
+                let Ok(lock_path) = check else {
+                    return;
+                };
+                let running = lock_path
+                    .as_deref()
+                    .is_some_and(game::is_game_lock_held);
+                let updated = this.update(cx, |view, cx| {
+                    let changed = match &view.session {
+                        Session::Working(..) => false,
+                        Session::Running if !running => {
+                            view.session = Session::Idle;
+                            true
+                        }
+                        Session::Launching(_) if running => {
+                            view.session = Session::Running;
+                            true
+                        }
+                        Session::Launching(since) if since.elapsed() >= LAUNCH_GRACE => {
+                            view.session = Session::Idle;
+                            true
+                        }
+                        Session::Idle | Session::Notice(_) | Session::Failed(_) if running => {
+                            view.session = Session::Running;
+                            true
+                        }
+                        _ => false,
+                    };
+                    if changed {
+                        cx.notify();
+                    }
+                });
+                if updated.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     fn lang(&self) -> Language {
@@ -211,7 +265,10 @@ impl Launcher {
     }
 
     fn busy(&self) -> bool {
-        matches!(self.session, Session::Working(..)) || matches!(self.updates, Updates::Applying)
+        matches!(
+            self.session,
+            Session::Working(..) | Session::Launching(_) | Session::Running
+        ) || matches!(self.updates, Updates::Applying)
     }
 
     fn save_settings(&mut self) {
@@ -403,27 +460,23 @@ impl Launcher {
                             if let Some(pack) = pack {
                                 view.pack = Some(pack);
                             }
-                            let msg = match outcome {
-                                LaunchOutcome::DirectLaunched(kind) => match view.lang() {
-                                    Language::Es => {
-                                        format!("Instancia lanzada en {}", kind.name())
-                                    }
-                                    Language::En => {
-                                        format!("Instance launched in {}", kind.name())
-                                    }
-                                },
-                                LaunchOutcome::OpenedLauncher(kind) => match view.lang() {
-                                    Language::Es => format!(
-                                        "Dreamsborne SMP listo en {} · pulsa Jugar allí",
-                                        kind.name()
-                                    ),
-                                    Language::En => format!(
-                                        "Dreamsborne SMP synced in {} · click Play there",
-                                        kind.name()
-                                    ),
-                                },
-                            };
-                            Session::Notice(msg)
+                            match outcome {
+                                LaunchOutcome::DirectLaunched => {
+                                    Session::Launching(Instant::now())
+                                }
+                                LaunchOutcome::OpenedLauncher(kind) => Session::Notice(
+                                    match view.lang() {
+                                        Language::Es => format!(
+                                            "Dreamsborne SMP listo en {} · pulsa Jugar allí",
+                                            kind.name()
+                                        ),
+                                        Language::En => format!(
+                                            "Dreamsborne SMP synced in {} · click Play there",
+                                            kind.name()
+                                        ),
+                                    },
+                                ),
+                            }
                         }
                         Err(error) => Session::Failed(format!("{error:#}")),
                     };
@@ -1324,7 +1377,6 @@ impl Launcher {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(self.update_controls(cx))
                     .child(
                         div()
                             .id("server-ping")
@@ -1345,34 +1397,164 @@ impl Launcher {
             )
     }
 
-    fn update_controls(&self, cx: &mut Context<Self>) -> Div {
-        let row = div().flex().items_center().gap_2();
+    /// Top-most notification bar shown ONLY when a newer Launcher version or Modpack revision is available.
+    fn top_update_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let pack_needs_update = self
+            .pack
+            .as_ref()
+            .is_some_and(|pack| pack.needs_update(&self.root));
+
         match &self.updates {
-            Updates::Off | Updates::Current | Updates::Checking => row,
-            Updates::Applying => row.child(caption(self.t("Reiniciando…", "Restarting…"), MUTED)),
-            Updates::Failed(error) => {
-                let error = error.clone();
-                row.child(
-                    pixel_button(
-                        "retry-update",
-                        self.t("Reintentar update", "Retry update"),
-                        ButtonTone::Stone,
-                        None,
-                    )
-                    .tooltip(move |_, cx| cx.new(|_| Tooltip(error.clone())).into())
-                    .on_click(cx.listener(|this, _, _, cx| this.check_updates(cx))),
+            Updates::Ready(update) => {
+                let ver = update.version().to_string();
+                let message = format!(
+                    "{} v{ver} — {}",
+                    self.t(
+                        "Nueva versión de Dreamsborne Launcher disponible:",
+                        "New Dreamsborne Launcher version available:",
+                    ),
+                    self.t(
+                        "Actualiza antes de jugar.",
+                        "Update required before playing.",
+                    ),
+                );
+                let btn_text = format!("{} v{ver}", self.t("Actualizar", "Update"));
+                let btn = pixel_button(
+                    "top-apply-launcher-update",
+                    btn_text,
+                    ButtonTone::Green,
+                    Some("icons/sync.png"),
+                );
+                Some(
+                    div()
+                        .flex_none()
+                        .px_5()
+                        .py_2()
+                        .bg(rgb(0x1f2b22))
+                        .border_b_2()
+                        .border_color(rgb(PIXEL_OUTLINE))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(pixel_dot(ONLINE_DOT))
+                                .child(caption(message, TEXT)),
+                        )
+                        .child(if self.busy() {
+                            btn.opacity(0.5)
+                        } else {
+                            btn.on_click(cx.listener(|this, _, _, cx| this.apply_update(cx)))
+                        }),
                 )
             }
-            Updates::Ready(update) => {
-                let text = format!("{} v{}", self.t("Actualizar", "Update"), update.version());
-                let control =
-                    pixel_button("apply-update", text, ButtonTone::Green, Some("icons/sync.png"));
-                row.child(if self.busy() {
-                    control.opacity(0.5)
-                } else {
-                    control.on_click(cx.listener(|this, _, _, cx| this.apply_update(cx)))
-                })
+            Updates::Applying => Some(
+                div()
+                    .flex_none()
+                    .px_5()
+                    .py_2()
+                    .bg(rgb(0x1f2b22))
+                    .border_b_2()
+                    .border_color(rgb(PIXEL_OUTLINE))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(pixel_dot(ONLINE_DOT))
+                    .child(caption(
+                        self.t(
+                            "Actualizando Dreamsborne Launcher… Reiniciando.",
+                            "Updating Dreamsborne Launcher… Restarting.",
+                        ),
+                        TEXT,
+                    )),
+            ),
+            Updates::Failed(error) if update::enabled() => {
+                let error = error.clone();
+                Some(
+                    div()
+                        .flex_none()
+                        .px_5()
+                        .py_2()
+                        .bg(rgb(0x2d1f1f))
+                        .border_b_2()
+                        .border_color(rgb(PIXEL_OUTLINE))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(pixel_dot(ERROR))
+                                .child(caption(
+                                    self.t(
+                                        "No se pudo comprobar si hay actualizaciones del launcher.",
+                                        "Could not check for launcher updates.",
+                                    ),
+                                    TEXT,
+                                )),
+                        )
+                        .child(
+                            pixel_button(
+                                "top-retry-update",
+                                self.t("Reintentar", "Retry"),
+                                ButtonTone::Stone,
+                                None,
+                            )
+                            .tooltip(move |_, cx| cx.new(|_| Tooltip(error.clone())).into())
+                            .on_click(cx.listener(|this, _, _, cx| this.check_updates(cx))),
+                        ),
+                )
             }
+            _ if pack_needs_update => {
+                let rev = self.pack.as_ref().map_or(0, |p| p.revision);
+                let message = format!(
+                    "{} (Rev. {rev})",
+                    self.t(
+                        "Hay una actualización nueva del modpack disponible",
+                        "A new modpack update is available",
+                    ),
+                );
+                let btn = pixel_button(
+                    "top-sync-pack",
+                    self.t("Actualizar mods", "Update mods"),
+                    ButtonTone::Green,
+                    Some("icons/sync.png"),
+                );
+                Some(
+                    div()
+                        .flex_none()
+                        .px_5()
+                        .py_2()
+                        .bg(rgb(0x1f2b22))
+                        .border_b_2()
+                        .border_color(rgb(PIXEL_OUTLINE))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(pixel_dot(ONLINE_DOT))
+                                .child(caption(message, TEXT)),
+                        )
+                        .child(if self.busy() {
+                            btn.opacity(0.5)
+                        } else {
+                            btn.on_click(cx.listener(|this, _, _, cx| this.sync_only(false, cx)))
+                        }),
+                )
+            }
+            _ => None,
         }
     }
 
@@ -1458,6 +1640,18 @@ impl Launcher {
 
         let (status_line, status_color, fraction) = match &self.session {
             Session::Working(line, fraction) => (line.clone(), TEXT, *fraction),
+            Session::Launching(_) => (
+                self.t("Iniciando Minecraft…", "Launching Minecraft…")
+                    .to_owned(),
+                ONLINE_DOT,
+                None,
+            ),
+            Session::Running => (
+                self.t("Minecraft en ejecución", "Minecraft is running")
+                    .to_owned(),
+                ONLINE_DOT,
+                None,
+            ),
             Session::Failed(line) => (line.clone(), ERROR, None),
             Session::Notice(line) => (line.clone(), ONLINE_DOT, None),
             Session::Idle if launcher_update_version.is_some() => (
@@ -1511,6 +1705,8 @@ impl Launcher {
 
         let (cta_label, cta_enabled) = match self.session {
             Session::Working(..) => (self.t("ACTUALIZANDO…", "UPDATING…").to_owned(), false),
+            Session::Launching(_) => (self.t("INICIANDO…", "LAUNCHING…").to_owned(), false),
+            Session::Running => (self.t("EN EJECUCIÓN", "RUNNING").to_owned(), false),
             _ if launcher_check_pending => (self.t("VERIFICANDO…", "CHECKING…").to_owned(), false),
             _ if launcher_update_version.is_some() => (
                 format!(
@@ -1593,29 +1789,7 @@ impl Launcher {
                     .gap_4()
                     .child(div().flex_1().min_w_0().child(version_box))
                     .child(cta)
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .justify_end()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                pixel_button(
-                                    "strip-sync",
-                                    if self.refreshing_pack {
-                                        self.t("Buscando…", "Checking…")
-                                    } else {
-                                        self.t("Actualizar", "Update")
-                                    },
-                                    ButtonTone::Stone,
-                                    Some("icons/sync.png"),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.sync_only(false, cx);
-                                })),
-                            ),
-                    ),
+                    .child(div().flex_1()),
             )
             .when_some(fraction, |strip, fraction| {
                 strip.child(
@@ -2539,6 +2713,7 @@ impl Render for Launcher {
                     .h_full()
                     .flex()
                     .flex_col()
+                    .when_some(self.top_update_banner(cx), |col, banner| col.child(banner))
                     .child(self.header(cx))
                     .child(content)
                     .child(

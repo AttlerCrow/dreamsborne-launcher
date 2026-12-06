@@ -1,5 +1,6 @@
 use std::{
-    env, fs,
+    env,
+    fs::{self, OpenOptions, TryLockError},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -20,7 +21,7 @@ pub enum Progress {
 
 #[derive(Clone, Debug)]
 pub enum LaunchOutcome {
-    DirectLaunched(LauncherKind),
+    DirectLaunched,
     OpenedLauncher(LauncherKind),
 }
 
@@ -109,6 +110,43 @@ pub fn instance_folder(
 ) -> Option<PathBuf> {
     let kind = detected.active_kind(settings.preferred_launcher)?;
     detected.instance_dir(kind, root, &settings.prism_instance)
+}
+
+pub fn game_lock_path(
+    root: &Path,
+    settings: &Settings,
+    detected: &DetectedLaunchers,
+) -> Option<PathBuf> {
+    let kind = detected.active_kind(settings.preferred_launcher)?;
+    Some(
+        detected
+            .minecraft_dir(kind, root, &settings.prism_instance)?
+            .join("dreamsborne-pack")
+            .join("game.lock"),
+    )
+}
+
+/// Checks whether the managed Minecraft instance currently holds the OS-kernel `game.lock`
+/// acquired by `dreams-core` on startup (released automatically on normal exit or crash).
+pub fn is_game_lock_held(lock_path: &Path) -> bool {
+    if !lock_path.is_file() {
+        return false;
+    }
+    let Ok(file) = OpenOptions::new().read(true).write(true).open(lock_path) else {
+        return false;
+    };
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.unlock();
+            false
+        }
+        Err(TryLockError::WouldBlock) => true,
+        Err(TryLockError::Error(_)) => false,
+    }
+}
+
+pub fn is_game_running(root: &Path, settings: &Settings, detected: &DetectedLaunchers) -> bool {
+    game_lock_path(root, settings, detected).is_some_and(|path| is_game_lock_held(&path))
 }
 
 /// Synchronizes the signed pack (when configured) and updates the selected launcher's instance metadata.
@@ -268,7 +306,7 @@ pub fn play_via_bridge(
                 .as_ref()
                 .context("Prism Launcher no disponible")?
                 .launch_instance(&settings.prism_instance, server.as_deref())?;
-            LaunchOutcome::DirectLaunched(LauncherKind::Prism)
+            LaunchOutcome::DirectLaunched
         }
         LauncherKind::Official | LauncherKind::CurseForge => {
             report(Progress::Working(
@@ -293,4 +331,29 @@ fn validate_server_addr(addr: &str) -> Result<()> {
         "Dirección de servidor inválida"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_held_game_lock_and_clears_on_release() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let lock_path = dir.path().join("game.lock");
+        assert!(!is_game_lock_held(&lock_path));
+
+        let holder = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)?;
+        holder.try_lock()?;
+        assert!(is_game_lock_held(&lock_path));
+
+        drop(holder);
+        assert!(!is_game_lock_held(&lock_path));
+        Ok(())
+    }
 }
