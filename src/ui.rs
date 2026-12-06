@@ -73,6 +73,7 @@ pub struct Icons;
 impl AssetSource for Icons {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let bytes: Option<&'static [u8]> = match path {
+            "logo.png" => Some(include_bytes!("../assets/logo.png")),
             "icons/prism.png" => Some(include_bytes!("../assets/icons/prism.png")),
             "icons/official.png" => Some(include_bytes!("../assets/icons/official.png")),
             "icons/curseforge.png" => Some(include_bytes!("../assets/icons/curseforge.png")),
@@ -90,6 +91,7 @@ impl AssetSource for Icons {
 
     fn list(&self, _path: &str) -> Result<Vec<SharedString>> {
         Ok(vec![
+            "logo.png".into(),
             "icons/prism.png".into(),
             "icons/official.png".into(),
             "icons/curseforge.png".into(),
@@ -1404,15 +1406,12 @@ impl Launcher {
                 .items_center()
                 .justify_center()
                 .gap_3()
-                .child(pixel_icon("icons/smp.png", 44.))
-                .child(shadow_text("DREAMSBORNE SMP", 40., TEXT, PIXEL_OUTLINE, 3.))
                 .child(
-                    div()
-                        .w(px(64.))
-                        .h(px(4.))
-                        .border_1()
-                        .border_color(rgb(PIXEL_OUTLINE))
-                        .bg(rgb(ONLINE_DOT)),
+                    img("logo.png")
+                        .w(px(360.))
+                        .h(px(144.))
+                        .object_fit(ObjectFit::Contain)
+                        .flex_none(),
                 )
                 .child(label(subtitle, MUTED)),
         );
