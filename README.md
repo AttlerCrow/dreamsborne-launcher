@@ -1,8 +1,14 @@
-# Dreamsborne Launcher
+<p align="center">
+  <img src="assets/logo.png" alt="Dreamsborne" width="460" />
+</p>
+
+<h1 align="center">Dreamsborne Launcher</h1>
+
+<p align="center">
+  Cross-platform, native Rust/<a href="https://www.gpui.rs/">GPUI</a> <strong>instance updater and multi-launcher bridge</strong> for the <strong>Dreamsborne</strong> community (Minecraft: Java Edition).
+</p>
 
 > **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.**
-
-Cross-platform, native Rust/[GPUI](https://www.gpui.rs/) **instance updater and multi-launcher bridge** for the **Dreamsborne** community (Minecraft: Java Edition).
 
 ## How It Works
 
@@ -57,4 +63,4 @@ Licensed under **AGPL-3.0-or-later**.
 
 **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.**
 
-This project adheres to the [Minecraft Usage Guidelines](https://www.minecraft.net/en-us/usage-guidelines): it delegates Minecraft authentication and game execution to Prism Launcher (requiring a legitimate licensed Minecraft: Java Edition account), never redistributes Mojang software or copyrighted assets, and displays the required unofficial-product notice directly inside the application UI.
+This project adheres to the [Minecraft Usage Guidelines](https://www.minecraft.net/en-us/usage-guidelines): it delegates Minecraft authentication and game execution to your chosen installed launcher (Prism Launcher, the Official Minecraft Launcher, or CurseForge — requiring a legitimate licensed Minecraft: Java Edition account), never redistributes Mojang software or copyrighted assets, collects zero telemetry, and displays the required unofficial-product notice directly inside the application UI.
