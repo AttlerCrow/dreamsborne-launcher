@@ -17,7 +17,7 @@ Instead of duplicating Microsoft OAuth or touching another launcher's credential
 1. **Detects installed launchers automatically** across **Windows**, **macOS**, and **Linux** (requiring at least 1):
    - **[Prism Launcher](https://prismlauncher.org/) *(Recommended)*** — 1-click direct launch (`prismlauncher -l Dreamsborne-SMP -s <server>`), portable + Flatpak aware, preserving user playtime and Prism settings.
    - **Official Minecraft Launcher** — creates an isolated `Dreamsborne SMP` Fabric profile (`launcher_profiles.json` + Fabric Meta version JSON) with its own `gameDir` so your vanilla `.minecraft` stays untouched.
-   - **[CurseForge App](https://www.curseforge.com/download/app)** — creates & syncs a Fabric `Dreamsborne SMP` instance (`minecraftinstance.json` + agent registry) without disturbing your other modpacks.
+   - **[CurseForge App](https://www.curseforge.com/download/app) *(Experimental)*** — creates & syncs a Fabric `Dreamsborne SMP` instance (`minecraftinstance.json` + agent registry) without disturbing your other modpacks. Prism Launcher or the Official Minecraft Launcher is recommended.
 2. **Verifies every file cryptographically:** Fetches a signed **Ed25519** `pack.json` manifest from Dreamsborne's HTTPS server, downloads only changed deltas into a **SHA-256** content-addressed cache, updates `mods/` (including user-toggled optional mods), pre-syncs the merged **Resource Pack** (`SHA-256` + `SHA-1`), and syncs `shaderpacks/` & `config/` with `managed` vs. `default_once` policies.
 3. **Clean built-in uninstaller:** Settings includes a two-step **Uninstall Dreamsborne** option that removes the launcher, its local cache, and only the Dreamsborne instances created across Prism, Official Minecraft Launcher, and CurseForge—leaving all other profiles, worlds, and accounts untouched.
 
@@ -56,6 +56,22 @@ Keep your private `pack-spec.json` and Ed25519 private key **outside** this repo
 ```
 
 Upload only the new `blobs/<sha256>` files and atomically replace `pack.json` on your HTTPS server (`rsync` / `scp`).
+
+## Releases, Integrity & Documentation
+
+Official launcher binaries are published under [GitHub Releases](https://github.com/AttlerCrow/dreamsborne-launcher/releases) from **signed tags** (`vX.Y.Z`, SSH Ed25519) together with `SHA256SUMS.txt` and an Ed25519-signed `launcher.json`.
+
+Verify a downloaded Windows binary in PowerShell:
+
+```powershell
+(Get-FileHash .\Dreamsborne-Launcher-0.2.2-windows-x86_64.exe -Algorithm SHA256).Hash.ToLower()
+# Compare against SHA256SUMS.txt attached to the GitHub Release.
+```
+
+- [CHANGELOG.md](CHANGELOG.md) — detailed version history (Keep a Changelog)
+- [SECURITY.md](SECURITY.md) — cryptographic verification, signing key fingerprint, and code signing policy
+- [PRIVACY.md](PRIVACY.md) — zero-telemetry statement, local paths, and network endpoints
+- [CONTRIBUTING.md](CONTRIBUTING.md) — commit rules, verification checks, and release process
 
 ## License & Compliance
 
