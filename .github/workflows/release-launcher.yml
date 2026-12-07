@@ -1,0 +1,163 @@
+name: Release Launcher
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin: dreamsborne-launcher.exe
+            suffix: windows-x86_64.exe
+          - os: macos-14
+            target: aarch64-apple-darwin
+            bin: dreamsborne-launcher
+            suffix: macos-aarch64
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            bin: dreamsborne-launcher
+            suffix: macos-x86_64
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            bin: dreamsborne-launcher
+            suffix: linux-x86_64
+    runs-on: ${{ matrix.os }}
+    env:
+      DREAMSBORNE_RELEASE_REPO: ${{ github.repository }}
+      DREAMSBORNE_UPDATE_KEY: ${{ secrets.DREAMSBORNE_UPDATE_KEY }}
+      DREAMSBORNE_PACK_MANIFEST_URL: ${{ secrets.DREAMSBORNE_PACK_MANIFEST_URL }}
+      DREAMSBORNE_PACK_TOKEN: ${{ secrets.DREAMSBORNE_PACK_TOKEN }}
+      DREAMSBORNE_SERVER: ${{ secrets.DREAMSBORNE_SERVER }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev libxcb1-dev libasound2-dev libfontconfig1-dev \
+            libdbus-1-dev pkg-config
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify Cargo.toml matches tag version
+        shell: pwsh
+        run: |
+          $tagVer = "${{ github.ref_name }}".TrimStart('v')
+          $toml = Get-Content -LiteralPath Cargo.toml -Raw
+          if ($toml -notmatch "(?m)^version\s*=\s*`"$([regex]::Escape($tagVer))`"") {
+            throw "Cargo.toml version does not match tag $tagVer"
+          }
+      - name: Run unit tests
+        run: cargo test --locked
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Stage versioned artifact
+        shell: pwsh
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          $asset = "Dreamsborne-Launcher-$ver-${{ matrix.suffix }}"
+          New-Item -ItemType Directory -Force -Path dist/stage | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/stage/$asset"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher-${{ matrix.suffix }}
+          path: dist/stage/*
+
+  publish:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist/release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt, signed launcher.json, and release notes
+        shell: pwsh
+        env:
+          SIGNING_KEY_PEM: ${{ secrets.DREAMSBORNE_ED25519_PRIVATE_KEY }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $version = $tag.TrimStart('v')
+          $repo = "${{ github.repository }}"
+          $dir = (Resolve-Path 'dist/release-assets').Path
+          $utf8 = [Text.UTF8Encoding]::new($false)
+
+          $known = @(
+            @{ File = "Dreamsborne-Launcher-$version-windows-x86_64.exe"; Platform = 'windows'; Arch = 'x86_64' }
+            @{ File = "Dreamsborne-Launcher-$version-macos-aarch64";      Platform = 'macos';   Arch = 'aarch64' }
+            @{ File = "Dreamsborne-Launcher-$version-macos-x86_64";       Platform = 'macos';   Arch = 'x86_64' }
+            @{ File = "Dreamsborne-Launcher-$version-linux-x86_64";       Platform = 'linux';   Arch = 'x86_64' }
+          )
+          $base = "https://github.com/$repo/releases/download/$tag"
+          $artifacts = @()
+          $sums = @()
+          foreach ($spec in $known) {
+            $full = Join-Path $dir $spec.File
+            if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { continue }
+            $item = Get-Item -LiteralPath $full
+            $hash = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sums += "$hash  $($spec.File)"
+            $artifacts += [ordered]@{
+              platform = $spec.Platform
+              arch = $spec.Arch
+              url = "$base/$($spec.File)"
+              size = $item.Length
+              sha256 = $hash
+            }
+          }
+          if ($artifacts.Count -eq 0) { throw 'No staged binaries found.' }
+          [IO.File]::WriteAllText((Join-Path $dir 'SHA256SUMS.txt'), (($sums -join "`n") + "`n"), $utf8)
+
+          $keyFile = Join-Path $env:RUNNER_TEMP 'signing.pem'
+          $payloadFile = Join-Path $env:RUNNER_TEMP 'payload.json'
+          $sigFile = Join-Path $env:RUNNER_TEMP 'sig.bin'
+          $pubFile = Join-Path $env:RUNNER_TEMP 'pub.der'
+          [IO.File]::WriteAllText($keyFile, $env:SIGNING_KEY_PEM, $utf8)
+          try {
+            $payload = [ordered]@{ kind = 'dreamsborne-launcher'; version = $version; artifacts = $artifacts } | ConvertTo-Json -Depth 10 -Compress
+            [IO.File]::WriteAllText($payloadFile, $payload, $utf8)
+            $openssl = (Get-Command openssl.exe -ErrorAction SilentlyContinue)?.Source ?? "$env:ProgramFiles/Git/usr/bin/openssl.exe"
+            & $openssl pkey -in $keyFile -pubout -outform DER -out $pubFile
+            & $openssl pkeyutl -sign -inkey $keyFile -rawin -in $payloadFile -out $sigFile
+            & $openssl pkeyutl -verify -pubin -keyform DER -inkey $pubFile -rawin -in $payloadFile -sigfile $sigFile | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Ed25519 manifest signature failed.' }
+            $envJson = [ordered]@{
+              payload = [Convert]::ToBase64String([IO.File]::ReadAllBytes($payloadFile))
+              signature = [Convert]::ToBase64String([IO.File]::ReadAllBytes($sigFile))
+            } | ConvertTo-Json -Compress
+            [IO.File]::WriteAllText((Join-Path $dir 'launcher.json'), $envJson, $utf8)
+          } finally {
+            Remove-Item -LiteralPath $keyFile,$payloadFile,$sigFile,$pubFile -Force -ErrorAction SilentlyContinue
+          }
+
+          $changelog = [IO.File]::ReadAllText('CHANGELOG.md')
+          $m = [regex]::Match($changelog, "(?ms)^## \[$([regex]::Escape($version))\][^\r\n]*\r?\n(.*?)(?=^## \[|^\[[^\]]+\]:|\z)")
+          $notes = if ($m.Success) { $m.Groups[1].Value.Trim() } else { "Release $tag." }
+          $sumsBlock = $sums -join "`n"
+          $body = "## Dreamsborne Launcher $tag`n`n$notes`n`n---`n`n### Verification (SHA-256)`n``````text`n$sumsBlock`n```````n`n> **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.**`n"
+          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'release-notes.md'), $body, $utf8)
+      - name: Attest build provenance (SLSA)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'dist/release-assets/Dreamsborne-Launcher-*'
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Dreamsborne Launcher ${{ github.ref_name }}
+          body_path: ${{ runner.temp }}/release-notes.md
+          files: dist/release-assets/*
