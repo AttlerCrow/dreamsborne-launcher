@@ -12,7 +12,7 @@ use tempfile::NamedTempFile;
 
 use crate::settings::{Settings, is_safe_instance_id};
 
-pub const DEFAULT_INSTANCE_ID: &str = "Dreamsborne-SMP";
+pub const DEFAULT_INSTANCE_ID: &str = crate::channel::DEFAULT_INSTANCE_ID;
 pub const PRISM_ICON_KEY: &str = "dreamsborne";
 pub const PRISM_DOWNLOAD_URL: &str = "https://prismlauncher.org/download/";
 
@@ -119,10 +119,13 @@ impl PrismInstallation {
         server: Option<&str>,
         newly_created: bool,
     ) -> Result<()> {
-        if newly_created {
-            // Give an already-open Prism window's QFileSystemWatcher a moment to index the new folder
-            // before sending `-l <instance_id>` over single-instance IPC.
-            std::thread::sleep(std::time::Duration::from_millis(750));
+        let never_launched = !self.latest_log_path(instance_id).is_file();
+        if newly_created || never_launched {
+            // Prism's QFileSystemWatcher only monitors `instances/` itself, not subdirectories that
+            // lacked `instance.cfg` when first created during mod sync. Touching a transient file in
+            // `instances/` after `instance.cfg` is persisted forces an immediate rescan before `-l`.
+            nudge_instances_watcher(&self.instances_dir());
+            std::thread::sleep(std::time::Duration::from_millis(if newly_created { 750 } else { 400 }));
         }
         let mut cmd = self.base_command();
         cmd.arg("-l").arg(instance_id);
@@ -627,6 +630,7 @@ pub fn ensure_instance_files(
     resource_pack_zip: Option<&Path>,
     server: Option<&str>,
 ) -> Result<()> {
+    let existed_before = instance_dir.join("instance.cfg").is_file();
     let mc_dir = instance_dir.join("minecraft");
     fs::create_dir_all(&mc_dir)?;
 
@@ -638,7 +642,23 @@ pub fn ensure_instance_files(
         resource_pack_zip,
         server,
     )?;
+    if !existed_before
+        && let Some(instances_dir) = instance_dir.parent()
+    {
+        nudge_instances_watcher(instances_dir);
+    }
     Ok(())
+}
+
+/// Triggers a directory-change notification on Prism's `instances/` folder so an already-running
+/// Prism window immediately indexes a freshly written `instance.cfg` without a restart.
+fn nudge_instances_watcher(instances_dir: &Path) {
+    if let Ok(marker) = tempfile::Builder::new()
+        .prefix(".dreamsborne-rescan-")
+        .tempfile_in(instances_dir)
+    {
+        let _ = marker.close();
+    }
 }
 
 fn write_mmc_pack(instance_dir: &Path, minecraft: &str, fabric: &str) -> Result<()> {
@@ -946,6 +966,14 @@ mod tests {
         let quoted = quote_qt_ini_value(r#"-Da=1 "-Db=C:/Users/Juan Perez/pack.zip""#);
         assert!(quoted.starts_with('"') && quoted.ends_with('"'));
         assert!(quoted.contains(r#"\"-Db="#));
+        Ok(())
+    }
+
+    #[test]
+    fn nudge_instances_watcher_leaves_no_marker_files() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        nudge_instances_watcher(dir.path());
+        assert_eq!(fs::read_dir(dir.path())?.count(), 0);
         Ok(())
     }
 }
