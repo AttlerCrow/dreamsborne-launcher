@@ -20,7 +20,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             bin: dreamsborne-launcher.exe
             suffix: windows-x86_64.exe
-          - os: macos-14
+          - os: macos-latest
             target: aarch64-apple-darwin
             bin: dreamsborne-launcher
             suffix: macos-aarch64

@@ -917,14 +917,32 @@ mod tests {
     #[test]
     fn unescapes_qt_backslashes_and_quotes_jvm_args() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        fs::write(
-            dir.path().join("prismlauncher.cfg"),
-            "[General]\nInstanceDir=D:\\\\Prism\\\\instances\n",
-        )?;
-        assert_eq!(
-            read_prism_cfg_dir(dir.path(), "InstanceDir"),
-            Some(PathBuf::from(r"D:\Prism\instances"))
-        );
+        #[cfg(windows)]
+        {
+            fs::write(
+                dir.path().join("prismlauncher.cfg"),
+                "[General]\nInstanceDir=D:\\\\Prism\\\\instances\n",
+            )?;
+            assert_eq!(
+                read_prism_cfg_dir(dir.path(), "InstanceDir"),
+                Some(PathBuf::from(r"D:\Prism\instances"))
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            fs::write(
+                dir.path().join("prismlauncher.cfg"),
+                "[General]\nInstanceDir=custom\\\\instances\nIconsDir=/opt/prism/icons\n",
+            )?;
+            assert_eq!(
+                read_prism_cfg_dir(dir.path(), "InstanceDir"),
+                Some(dir.path().join(r"custom\instances"))
+            );
+            assert_eq!(
+                read_prism_cfg_dir(dir.path(), "IconsDir"),
+                Some(PathBuf::from("/opt/prism/icons"))
+            );
+        }
         let quoted = quote_qt_ini_value(r#"-Da=1 "-Db=C:/Users/Juan Perez/pack.zip""#);
         assert!(quoted.starts_with('"') && quoted.ends_with('"'));
         assert!(quoted.contains(r#"\"-Db="#));
