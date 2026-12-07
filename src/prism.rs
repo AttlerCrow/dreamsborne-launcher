@@ -287,10 +287,10 @@ pub fn format_dreamsborne_jvm_args(
     resource_pack_zip: Option<&Path>,
     server: Option<&str>,
 ) -> String {
-    let mut parts = vec![format!(
-        "-Ddreamsborne.launcherVersion={}",
-        env!("CARGO_PKG_VERSION")
-    )];
+    let mut parts = vec![
+        format!("-Ddreamsborne.launcherVersion={}", env!("CARGO_PKG_VERSION")),
+        "-Ddreams.shaderpacks.only=Dreamsborne-Default.zip".to_owned(),
+    ];
     if let Some(addr) = server.map(str::trim).filter(|s| !s.is_empty()) {
         parts.push(format!("-Ddreamsborne.server={addr}"));
     }
