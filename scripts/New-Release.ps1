@@ -34,16 +34,16 @@ function Write-SignedManifest($Content, [string] $Path) {
     [IO.File]::WriteAllText($payloadPath, $json, [Text.UTF8Encoding]::new($false))
     Invoke-OpenSsl pkeyutl -sign -inkey $keyPath -rawin -in $payloadPath -out $signaturePath
     Invoke-OpenSsl pkeyutl -verify -pubin -keyform DER -inkey $publicPath -rawin -in $payloadPath -sigfile $signaturePath | Out-Null
-    [ordered]@{
+    [IO.File]::WriteAllText($Path, ([ordered]@{
         payload = [Convert]::ToBase64String([IO.File]::ReadAllBytes($payloadPath))
         signature = [Convert]::ToBase64String([IO.File]::ReadAllBytes($signaturePath))
-    } | ConvertTo-Json -Compress | Set-Content -LiteralPath $Path -Encoding utf8NoBOM
+    } | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
 }
 
 try {
     Invoke-OpenSsl pkey -in $keyPath -pubout -outform DER -out $publicPath
     $der = [IO.File]::ReadAllBytes($publicPath)
-    if ($der.Length -ne 44 -or [Convert]::ToHexString($der[0..11]) -ne '302A300506032B6570032100') {
+    if ($der.Length -ne 44 -or ([BitConverter]::ToString($der[0..11]).Replace('-', '')) -ne '302A300506032B6570032100') {
         throw 'Key must be an Ed25519 private key.'
     }
     if ($Mode -eq 'PublicKey') {

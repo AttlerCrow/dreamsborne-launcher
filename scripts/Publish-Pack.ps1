@@ -148,10 +148,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Ed25519 verification failed.' }
 
     $packOut = Join-Path $OutDir 'pack.json'
-    [ordered]@{
+    [IO.File]::WriteAllText($packOut, ([ordered]@{
         payload = [Convert]::ToBase64String([IO.File]::ReadAllBytes($payloadPath))
         signature = [Convert]::ToBase64String([IO.File]::ReadAllBytes($signaturePath))
-    } | ConvertTo-Json -Compress | Set-Content -LiteralPath $packOut -Encoding utf8NoBOM
+    } | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
 
     if ($BuildManualZip) {
         $manualStage = Join-Path $temp.FullName 'manual-pack'
