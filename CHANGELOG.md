@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-07
+
 ### Added
 - Isolated `dev` Cargo feature (`--features dev`) with dedicated data directory (`Dreamsborne SMP Launcher Dev`), separate `launcher.lock`, separate default instance (`Dreamsborne-Dev` / Official profile `dreamsborne-dev`), `pack-dev.json` channel, runtime env overrides in release-dev builds, visible `DEV` header badge and `-dev` version label, and self-update disabled by default so public releases never overwrite a local developer binary.
 - `-Channel release|dev` option in `scripts/Publish-Pack.ps1` (emitting `pack-dev.json` in `dev` while sharing content-addressed SHA-256 `blobs/`) and `scripts/Build-DevLauncher.ps1` helper script (PowerShell 5.1 & 7+ compatible).
@@ -68,7 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PowerShell 5.1 & 7+ compatibility in `scripts/New-Release.ps1` and `scripts/Publish-Pack.ps1`.
 - Default local development server port aligned to standard `127.0.0.1:25565`.
 
-[Unreleased]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/AttlerCrow/dreamsborne-launcher/releases/tag/v0.2.0
