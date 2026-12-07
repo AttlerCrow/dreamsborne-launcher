@@ -179,8 +179,12 @@ if ($CreateSignedTag) {
 # 6. Optional GitHub Release publish via gh CLI.
 if ($PublishGitHub) {
     $gh = (Get-Command gh.exe -ErrorAction Stop).Source
-    & $gh release view $tag --repo $Repo 2>$null | Out-Null
-    if ($LASTEXITCODE -eq 0) {
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & $gh release view $tag --repo $Repo *> $null
+    $releaseExists = ($LASTEXITCODE -eq 0)
+    $ErrorActionPreference = $prevEap
+    if ($releaseExists) {
         & $gh release upload $tag $stagedExe $sumsPath $manifestPath --repo $Repo --clobber
         if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed.' }
         & $gh release edit $tag --repo $Repo --title "Dreamsborne Launcher $tag" --notes-file $notesPath
