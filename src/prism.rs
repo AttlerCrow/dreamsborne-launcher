@@ -93,6 +93,19 @@ impl PrismInstallation {
         Ok(true)
     }
 
+    pub fn has_configured_account(&self) -> bool {
+        let path = self.data_dir.join("accounts.json");
+        let Ok(raw) = fs::read_to_string(&path) else {
+            return false;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return false;
+        };
+        val.get("accounts")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|arr| !arr.is_empty())
+    }
+
     pub fn open_prism(&self) -> Result<()> {
         let mut cmd = self.base_command();
         cmd.spawn()
@@ -100,19 +113,81 @@ impl PrismInstallation {
         Ok(())
     }
 
-    pub fn launch_instance(&self, instance_id: &str, server: Option<&str>) -> Result<()> {
+    pub fn launch_instance(
+        &self,
+        instance_id: &str,
+        server: Option<&str>,
+        newly_created: bool,
+    ) -> Result<()> {
+        if newly_created {
+            // Give an already-open Prism window's QFileSystemWatcher a moment to index the new folder
+            // before sending `-l <instance_id>` over single-instance IPC.
+            std::thread::sleep(std::time::Duration::from_millis(750));
+        }
         let mut cmd = self.base_command();
         cmd.arg("-l").arg(instance_id);
         if let Some(addr) = server.filter(|s| !s.trim().is_empty()) {
             cmd.arg("-s").arg(addr.trim());
         }
-        cmd.spawn()
+        let mut child = cmd
+            .stderr(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
             .context("No se pudo iniciar la instancia en Prism Launcher")?;
+
+        // Catch immediate failures (missing instance, missing Java 25, invalid args) instead of
+        // silently waiting out the launch timer.
+        for _ in 0..8 {
+            if let Ok(Some(status)) = child.try_wait() {
+                if !status.success() {
+                    let mut stderr = String::new();
+                    if let Some(mut pipe) = child.stderr.take() {
+                        let _ = std::io::Read::read_to_string(&mut pipe, &mut stderr);
+                    }
+                    let detail = stderr
+                        .lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("revisa tu cuenta de Microsoft y Java 25 dentro de Prism");
+                    bail!("Prism Launcher falló al iniciar ({status}): {detail}");
+                }
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(120));
+        }
         Ok(())
     }
 
+    fn needs_explicit_dir_flag(&self) -> bool {
+        #[allow(clippy::infallible_destructuring_match)]
+        let exe = match &self.executable {
+            PrismExecutable::Binary(path) => path,
+            #[cfg(all(unix, not(target_os = "macos")))]
+            PrismExecutable::Flatpak => return false,
+        };
+        if let Some(parent) = exe.parent() {
+            if parent.join("portable.txt").is_file() {
+                return self.data_dir != parent;
+            }
+            // If data lives beside the exe without portable.txt, Prism itself would otherwise read
+            // %APPDATA%\PrismLauncher unless we pass `-d <data_dir>`.
+            if self.data_dir == parent {
+                return true;
+            }
+        }
+        #[cfg(windows)]
+        {
+            let default_dir = env::var_os("APPDATA").map(|d| PathBuf::from(d).join("PrismLauncher"));
+            default_dir.as_deref() != Some(self.data_dir.as_path())
+        }
+        #[cfg(not(windows))]
+        {
+            resolve_data_dir_for_binary(exe).as_deref() != Some(self.data_dir.as_path())
+        }
+    }
+
     fn base_command(&self) -> Command {
-        match &self.executable {
+        let mut cmd = match &self.executable {
             PrismExecutable::Binary(path) => Command::new(path),
             #[cfg(all(unix, not(target_os = "macos")))]
             PrismExecutable::Flatpak => {
@@ -120,18 +195,22 @@ impl PrismInstallation {
                 cmd.args(["run", "org.prismlauncher.PrismLauncher"]);
                 cmd
             }
+        };
+        if self.needs_explicit_dir_flag() {
+            cmd.arg("-d").arg(&self.data_dir);
         }
+        cmd
     }
 }
 
 pub fn detect(override_exe: Option<&str>, override_data_dir: Option<&str>) -> Option<PrismInstallation> {
+    let normalized_data = override_data_dir
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| normalize_prism_data_dir(Path::new(v.trim())));
     if let Some(raw_exe) = override_exe.filter(|v| !v.trim().is_empty()) {
         let exe = PathBuf::from(raw_exe.trim());
         if exe.is_file() {
-            let data_dir = override_data_dir
-                .filter(|v| !v.trim().is_empty())
-                .map(PathBuf::from)
-                .or_else(|| resolve_data_dir_for_binary(&exe))?;
+            let data_dir = normalized_data.or_else(|| resolve_data_dir_for_binary(&exe))?;
             return Some(PrismInstallation {
                 executable: PrismExecutable::Binary(exe),
                 data_dir,
@@ -140,13 +219,29 @@ pub fn detect(override_exe: Option<&str>, override_data_dir: Option<&str>) -> Op
     }
 
     let found = detect_platform()?;
-    if let Some(raw_data) = override_data_dir.filter(|v| !v.trim().is_empty()) {
+    if let Some(data_dir) = normalized_data {
         return Some(PrismInstallation {
             executable: found.executable,
-            data_dir: PathBuf::from(raw_data.trim()),
+            data_dir,
         });
     }
     Some(found)
+}
+
+/// If a user picks Prism's `instances` subfolder instead of its root data folder, step up one level
+/// so `prismlauncher.cfg`, `accounts.json`, and `icons/` resolve cleanly.
+pub fn normalize_prism_data_dir(picked: &Path) -> PathBuf {
+    if picked
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("instances"))
+        && let Some(parent) = picked.parent()
+        && (parent.join("prismlauncher.cfg").is_file()
+            || parent.join("accounts.json").is_file()
+            || parent.join("portable.txt").is_file())
+    {
+        return parent.to_path_buf();
+    }
+    picked.to_path_buf()
 }
 
 #[cfg(windows)]
@@ -254,6 +349,17 @@ fn detect_windows_registry_candidates() -> Vec<PathBuf> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     let mut out = Vec::new();
+    for key in [r"HKCU\Software\PrismLauncher", r"HKLM\Software\PrismLauncher"] {
+        if let Ok(output) = Command::new("reg")
+            .args(["query", key, "/v", "InstallDir"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            && output.status.success()
+            && let Some(val) = parse_reg_query_value(&String::from_utf8_lossy(&output.stdout))
+        {
+            out.push(PathBuf::from(val.trim_matches('"')).join("prismlauncher.exe"));
+        }
+    }
     let uninstall_keys = [
         r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\PrismLauncher",
         r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\PrismLauncher",
@@ -425,7 +531,7 @@ fn read_prism_cfg_dir(data_dir: &Path, key: &str) -> Option<PathBuf> {
     for line in raw.lines() {
         let trimmed = line.trim();
         if let Some(val) = trimmed.strip_prefix(&prefix) {
-            let value = val.trim().trim_matches('"');
+            let value = val.trim().trim_matches('"').replace(r"\\", r"\");
             if value.is_empty() {
                 return None;
             }
@@ -441,10 +547,12 @@ fn read_prism_cfg_dir(data_dir: &Path, key: &str) -> Option<PathBuf> {
 }
 
 fn resolve_data_dir_for_binary(exe: &Path) -> Option<PathBuf> {
-    // Respect Prism portable mode (portable.txt, or standalone prismlauncher.cfg + instances/).
+    // Respect Prism portable / self-contained folders (even before the first instance is created).
     if let Some(parent) = exe.parent()
         && (parent.join("portable.txt").is_file()
-            || (parent.join("prismlauncher.cfg").is_file() && parent.join("instances").is_dir()))
+            || parent.join("prismlauncher.cfg").is_file()
+            || parent.join("accounts.json").is_file()
+            || parent.join("instances").is_dir())
     {
         return Some(parent.to_path_buf());
     }
@@ -534,6 +642,25 @@ pub fn ensure_instance_files(
 }
 
 fn write_mmc_pack(instance_dir: &Path, minecraft: &str, fabric: &str) -> Result<()> {
+    let target = instance_dir.join("mmc-pack.json");
+    // Preserve Prism's resolved metadata (e.g., org.lwjgl3, cachedRequires) when versions match.
+    if let Ok(raw) = fs::read_to_string(&target)
+        && let Ok(existing) = serde_json::from_str::<serde_json::Value>(&raw)
+        && let Some(components) = existing.get("components").and_then(serde_json::Value::as_array)
+    {
+        let has_mc = components.iter().any(|c| {
+            c.get("uid").and_then(serde_json::Value::as_str) == Some("net.minecraft")
+                && c.get("version").and_then(serde_json::Value::as_str) == Some(minecraft)
+        });
+        let has_fabric = components.iter().any(|c| {
+            c.get("uid").and_then(serde_json::Value::as_str) == Some("net.fabricmc.fabric-loader")
+                && c.get("version").and_then(serde_json::Value::as_str) == Some(fabric)
+        });
+        if has_mc && has_fabric {
+            return Ok(());
+        }
+    }
+
     let pack = json!({
         "components": [
             {
@@ -560,8 +687,17 @@ fn write_mmc_pack(instance_dir: &Path, minecraft: &str, fabric: &str) -> Result<
     let mut tmp = NamedTempFile::new_in(instance_dir)?;
     tmp.write_all(&bytes)?;
     tmp.as_file().sync_all()?;
-    tmp.persist(instance_dir.join("mmc-pack.json"))?;
+    tmp.persist(target)?;
     Ok(())
+}
+
+fn quote_qt_ini_value(raw: &str) -> String {
+    if raw.contains(',') || raw.contains('"') || raw.contains(';') || raw.contains('\\') {
+        let escaped = raw.replace('\\', r"\\").replace('"', "\\\"");
+        format!("\"{escaped}\"")
+    } else {
+        raw.to_owned()
+    }
 }
 
 fn update_instance_cfg(
@@ -585,7 +721,7 @@ fn update_instance_cfg(
     let jvm_args = format_dreamsborne_jvm_args(resource_pack_zip, server);
     if !jvm_args.is_empty() {
         managed.insert("OverrideJavaArgs", "true".to_owned());
-        managed.insert("JvmArgs", jvm_args);
+        managed.insert("JvmArgs", quote_qt_ini_value(&jvm_args));
     }
 
     let output = if cfg_path.is_file() {
@@ -769,6 +905,29 @@ mod tests {
         let found = detect(Some(&exe.display().to_string()), None).expect("detected override");
         assert_eq!(found.data_dir, dir.path());
         assert_eq!(found.instances_dir(), custom_instances);
+        assert!(found.needs_explicit_dir_flag());
+        assert!(!found.has_configured_account());
+        assert_eq!(normalize_prism_data_dir(&dir.path().join("instances")), dir.path());
+
+        fs::write(dir.path().join("accounts.json"), r#"{"accounts":[{"active":true}]}"#)?;
+        assert!(found.has_configured_account());
+        Ok(())
+    }
+
+    #[test]
+    fn unescapes_qt_backslashes_and_quotes_jvm_args() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("prismlauncher.cfg"),
+            "[General]\nInstanceDir=D:\\\\Prism\\\\instances\n",
+        )?;
+        assert_eq!(
+            read_prism_cfg_dir(dir.path(), "InstanceDir"),
+            Some(PathBuf::from(r"D:\Prism\instances"))
+        );
+        let quoted = quote_qt_ini_value(r#"-Da=1 "-Db=C:/Users/Juan Perez/pack.zip""#);
+        assert!(quoted.starts_with('"') && quoted.ends_with('"'));
+        assert!(quoted.contains(r#"\"-Db="#));
         Ok(())
     }
 }

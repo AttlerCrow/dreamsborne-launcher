@@ -22,6 +22,7 @@ pub enum Progress {
 #[derive(Clone, Debug)]
 pub enum LaunchOutcome {
     DirectLaunched,
+    NeedsPrismAccount(PathBuf),
     OpenedLauncher(LauncherKind),
 }
 
@@ -289,6 +290,12 @@ pub fn play_via_bridge(
     settings: &Settings,
     report: Report,
 ) -> Result<(DetectedLaunchers, LaunchOutcome, Option<Pack>)> {
+    let pre_detected = DetectedLaunchers::detect(settings);
+    let was_existing_prism = pre_detected
+        .prism
+        .as_ref()
+        .is_some_and(|p| p.instance_exists(&settings.prism_instance));
+
     let (detected, kind, pack) = sync_instance(root, settings, false, report.clone())?;
     let server = settings.auto_connect.then(|| effective_server(pack.as_ref()));
     if let Some(addr) = &server {
@@ -297,16 +304,29 @@ pub fn play_via_bridge(
 
     let outcome = match kind {
         LauncherKind::Prism => {
-            report(Progress::Working(
-                "Iniciando instancia en Prism Launcher…".into(),
-                None,
-            ));
-            detected
+            let prism = detected
                 .prism
                 .as_ref()
-                .context("Prism Launcher no disponible")?
-                .launch_instance(&settings.prism_instance, server.as_deref())?;
-            LaunchOutcome::DirectLaunched
+                .context("Prism Launcher no disponible")?;
+            if !prism.has_configured_account() {
+                report(Progress::Working(
+                    "Abriendo Prism Launcher para iniciar sesión…".into(),
+                    None,
+                ));
+                prism.open_prism()?;
+                LaunchOutcome::NeedsPrismAccount(prism.instances_dir())
+            } else {
+                report(Progress::Working(
+                    "Iniciando instancia en Prism Launcher…".into(),
+                    None,
+                ));
+                prism.launch_instance(
+                    &settings.prism_instance,
+                    server.as_deref(),
+                    !was_existing_prism,
+                )?;
+                LaunchOutcome::DirectLaunched
+            }
         }
         LauncherKind::Official | LauncherKind::CurseForge => {
             report(Progress::Working(

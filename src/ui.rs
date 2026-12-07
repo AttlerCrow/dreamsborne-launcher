@@ -349,6 +349,44 @@ impl Launcher {
         .detach();
     }
 
+    fn browse_prism_data_dir(&mut self, cx: &mut Context<Self>) {
+        let prompt_text = self
+            .t(
+                "Selecciona la carpeta de datos de Prism (donde está instances/)",
+                "Select Prism data folder (containing instances/)",
+            )
+            .to_owned();
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(prompt_text.into()),
+        });
+        cx.spawn(async move |entity, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let Some(picked) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = entity.update(cx, |this, cx| {
+                let normalized = crate::prism::normalize_prism_data_dir(&picked);
+                this.settings.prism_data_dir = Some(normalized.display().to_string());
+                this.settings.preferred_launcher = Some(LauncherKind::Prism);
+                this.save_settings();
+                this.detected = DetectedLaunchers::detect(&this.settings);
+                this.session = Session::Notice(match this.lang() {
+                    Language::Es => {
+                        format!("Carpeta de datos de Prism: {}", normalized.display())
+                    }
+                    Language::En => format!("Prism data folder: {}", normalized.display()),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn select_launcher(&mut self, kind: LauncherKind, cx: &mut Context<Self>) {
         if !self.detected.is_installed(kind) {
             let _ = open::that_detached(kind.download_url());
@@ -509,6 +547,18 @@ impl Launcher {
                             match outcome {
                                 LaunchOutcome::DirectLaunched => {
                                     Session::Launching(Instant::now())
+                                }
+                                LaunchOutcome::NeedsPrismAccount(instances_dir) => {
+                                    Session::Notice(match view.lang() {
+                                        Language::Es => format!(
+                                            "Instancia creada en {} · inicia sesión con Microsoft en Prism y pulsa Jugar",
+                                            instances_dir.display()
+                                        ),
+                                        Language::En => format!(
+                                            "Instance created in {} · sign in to Microsoft in Prism and click Play",
+                                            instances_dir.display()
+                                        ),
+                                    })
                                 }
                                 LaunchOutcome::OpenedLauncher(kind) => Session::Notice(
                                     match view.lang() {
@@ -2230,19 +2280,28 @@ impl Launcher {
         for kind in LauncherKind::ALL {
             let installed = self.detected.is_installed(kind);
             let is_active = active == Some(kind);
-            let sub = match (kind, installed) {
+            let sub: String = match (kind, installed) {
                 (LauncherKind::Prism, true) => {
-                    self.t("1 clic · entra directo al servidor", "1-click · joins server directly")
+                    let prefix = self.t("1 clic · entra directo", "1-click · direct launch");
+                    if let Some(prism) = &self.detected.prism {
+                        format!("{prefix} · {}", prism.instances_dir().display())
+                    } else {
+                        prefix.to_owned()
+                    }
                 }
-                (LauncherKind::Official, true) => self.t(
-                    "Perfil aislado · abrir y pulsar Jugar",
-                    "Isolated profile · open and click Play",
-                ),
-                (LauncherKind::CurseForge, true) => self.t(
-                    "Instancia sincronizada · abrir y pulsar Play",
-                    "Synced instance · open and click Play",
-                ),
-                (_, false) => self.t("No instalado", "Not installed"),
+                (LauncherKind::Official, true) => self
+                    .t(
+                        "Perfil aislado · abrir y pulsar Jugar",
+                        "Isolated profile · open and click Play",
+                    )
+                    .to_owned(),
+                (LauncherKind::CurseForge, true) => self
+                    .t(
+                        "Experimental · recomendado usar Prism u Oficial",
+                        "Experimental · Prism or Official recommended",
+                    )
+                    .to_owned(),
+                (_, false) => self.t("No instalado", "Not installed").to_owned(),
             };
 
             let path_tip = self
@@ -2380,6 +2439,17 @@ impl Launcher {
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.browse_prism_executable(cx);
+                                })),
+                            )
+                            .child(
+                                pixel_button(
+                                    "settings-locate-prism-data",
+                                    self.t("Carpeta Prism…", "Prism data…"),
+                                    ButtonTone::Stone,
+                                    Some("icons/folder.png"),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.browse_prism_data_dir(cx);
                                 })),
                             )
                             .child(
