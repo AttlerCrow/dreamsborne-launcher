@@ -8,9 +8,9 @@ use std::{
 
 use anyhow::Result;
 use gpui::{
-    App, AssetSource, Context, Div, FontWeight, ObjectFit, Render, SharedString, Stateful,
-    StyledImage, Window, div, img, linear_color_stop, linear_gradient, prelude::*, px, relative,
-    rgb, rgba,
+    App, AssetSource, Context, Div, FontWeight, ObjectFit, PathPromptOptions, Render, SharedString,
+    Stateful, StyledImage, Window, div, img, linear_color_stop, linear_gradient, prelude::*, px,
+    relative, rgb, rgba,
 };
 
 use crate::{
@@ -301,6 +301,52 @@ impl Launcher {
             )
         };
         cx.notify();
+    }
+
+    fn browse_prism_executable(&mut self, cx: &mut Context<Self>) {
+        let prompt_text = self
+            .t(
+                "Selecciona prismlauncher.exe (en cualquier disco)",
+                "Select prismlauncher.exe (on any drive)",
+            )
+            .to_owned();
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt_text.into()),
+        });
+        cx.spawn(async move |entity, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let Some(picked) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = entity.update(cx, |this, cx| {
+                let Some(exe) = crate::prism::normalize_manual_prism_path(&picked) else {
+                    this.session = Session::Failed(
+                        this.t(
+                            "El archivo elegido no es prismlauncher.exe",
+                            "The selected file is not prismlauncher.exe",
+                        )
+                        .into(),
+                    );
+                    cx.notify();
+                    return;
+                };
+                this.settings.prism_exe = Some(exe.display().to_string());
+                this.settings.preferred_launcher = Some(LauncherKind::Prism);
+                this.save_settings();
+                this.detected = DetectedLaunchers::detect(&this.settings);
+                this.session = Session::Notice(match this.lang() {
+                    Language::Es => format!("Prism Launcher vinculado: {}", exe.display()),
+                    Language::En => format!("Prism Launcher linked: {}", exe.display()),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn select_launcher(&mut self, kind: LauncherKind, cx: &mut Context<Self>) {
@@ -2321,15 +2367,32 @@ impl Launcher {
                         MUTED,
                     ))
                     .child(
-                        pixel_button(
-                            "settings-redetect",
-                            self.t("Re-detectar", "Re-detect"),
-                            ButtonTone::Stone,
-                            Some("icons/sync.png"),
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.redetect_launchers(cx);
-                        })),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                pixel_button(
+                                    "settings-locate-prism",
+                                    self.t("Buscar Prism…", "Locate Prism…"),
+                                    ButtonTone::Stone,
+                                    Some("icons/folder.png"),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.browse_prism_executable(cx);
+                                })),
+                            )
+                            .child(
+                                pixel_button(
+                                    "settings-redetect",
+                                    self.t("Re-detectar", "Re-detect"),
+                                    ButtonTone::Stone,
+                                    Some("icons/sync.png"),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.redetect_launchers(cx);
+                                })),
+                            ),
                     ),
             )
             .child(rows)

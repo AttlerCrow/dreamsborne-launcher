@@ -33,7 +33,8 @@ pub struct PrismInstallation {
 
 impl PrismInstallation {
     pub fn instances_dir(&self) -> PathBuf {
-        self.data_dir.join("instances")
+        read_prism_cfg_dir(&self.data_dir, "InstanceDir")
+            .unwrap_or_else(|| self.data_dir.join("instances"))
     }
 
     pub fn instance_dir(&self, instance_id: &str) -> PathBuf {
@@ -55,7 +56,8 @@ impl PrismInstallation {
     /// Installs the official Dreamsborne `DB` icon into Prism Launcher's `icons/` directory so the
     /// managed instance shows our branded icon instead of Prism's default block.
     pub fn ensure_instance_icon(&self) -> Result<()> {
-        let icons_dir = self.data_dir.join("icons");
+        let icons_dir = read_prism_cfg_dir(&self.data_dir, "IconsDir")
+            .unwrap_or_else(|| self.data_dir.join("icons"));
         fs::create_dir_all(&icons_dir)?;
         let dst = icons_dir.join(format!("{PRISM_ICON_KEY}.png"));
         if fs::read(&dst).is_ok_and(|existing| existing == INSTANCE_ICON_PNG) {
@@ -151,39 +153,183 @@ pub fn detect(override_exe: Option<&str>, override_data_dir: Option<&str>) -> Op
 fn detect_platform() -> Option<PrismInstallation> {
     let mut candidates = Vec::new();
     if let Some(local) = env::var_os("LOCALAPPDATA") {
-        candidates.push(
-            PathBuf::from(local)
-                .join("Programs")
-                .join("PrismLauncher")
-                .join("prismlauncher.exe"),
-        );
+        let local = PathBuf::from(local);
+        candidates.push(local.join("Programs").join("PrismLauncher").join("prismlauncher.exe"));
+        candidates.push(local.join("PrismLauncher").join("prismlauncher.exe"));
+        candidates.push(local.join("Microsoft").join("WinGet").join("Links").join("prismlauncher.exe"));
     }
     if let Some(pf) = env::var_os("ProgramFiles") {
-        candidates.push(PathBuf::from(pf).join("PrismLauncher").join("prismlauncher.exe"));
+        let pf = PathBuf::from(pf);
+        candidates.push(pf.join("PrismLauncher").join("prismlauncher.exe"));
+        candidates.push(pf.join("Prism Launcher").join("prismlauncher.exe"));
     }
     if let Some(pf86) = env::var_os("ProgramFiles(x86)") {
-        candidates.push(PathBuf::from(pf86).join("PrismLauncher").join("prismlauncher.exe"));
+        let pf86 = PathBuf::from(pf86);
+        candidates.push(pf86.join("PrismLauncher").join("prismlauncher.exe"));
+        candidates.push(pf86.join("Prism Launcher").join("prismlauncher.exe"));
     }
-    if let Some(scoop) = env::var_os("USERPROFILE") {
+    if let Some(pd) = env::var_os("ProgramData") {
+        candidates.push(PathBuf::from(pd).join("chocolatey").join("bin").join("prismlauncher.exe"));
+    }
+    if let Some(home) = env::var_os("USERPROFILE") {
+        let home = PathBuf::from(home);
         candidates.push(
-            PathBuf::from(scoop)
-                .join("scoop")
+            home.join("scoop")
                 .join("apps")
                 .join("prismlauncher")
                 .join("current")
                 .join("prismlauncher.exe"),
         );
+        candidates.push(home.join("PrismLauncher").join("prismlauncher.exe"));
     }
     if let Some(path_exe) = find_in_path("prismlauncher.exe") {
         candidates.push(path_exe);
     }
 
-    let exe = candidates.into_iter().find(|p| p.is_file())?;
-    let data_dir = resolve_data_dir_for_binary(&exe)?;
-    Some(PrismInstallation {
-        executable: PrismExecutable::Binary(exe),
-        data_dir,
-    })
+    if let Some(exe) = candidates.iter().find(|p| p.is_file()) {
+        let data_dir = resolve_data_dir_for_binary(exe)?;
+        return Some(PrismInstallation {
+            executable: PrismExecutable::Binary(exe.clone()),
+            data_dir,
+        });
+    }
+
+    // Check Windows registry keys written by the official Prism Launcher installer (works for any drive/folder).
+    for exe in detect_windows_registry_candidates() {
+        if exe.is_file() {
+            let data_dir = resolve_data_dir_for_binary(&exe)?;
+            return Some(PrismInstallation {
+                executable: PrismExecutable::Binary(exe),
+                data_dir,
+            });
+        }
+    }
+
+    // Probe common installation/portable locations across all attached drives (C:..Z:).
+    const DRIVE_SUBPATHS: &[&[&str]] = &[
+        &["PrismLauncher"],
+        &["Prism Launcher"],
+        &["Program Files", "PrismLauncher"],
+        &["Program Files", "Prism Launcher"],
+        &["Program Files (x86)", "PrismLauncher"],
+        &["Program Files (x86)", "Prism Launcher"],
+        &["Programs", "PrismLauncher"],
+        &["Games", "PrismLauncher"],
+        &["Games", "Prism Launcher"],
+        &["Juegos", "PrismLauncher"],
+        &["Juegos", "Prism Launcher"],
+        &["Minecraft", "PrismLauncher"],
+        &["Launchers", "PrismLauncher"],
+        &["Apps", "PrismLauncher"],
+        &["Software", "PrismLauncher"],
+        &["PortableApps", "PrismLauncher"],
+        &["scoop", "apps", "prismlauncher", "current"],
+    ];
+    for letter in b'C'..=b'Z' {
+        let root = PathBuf::from(format!("{}:\\", letter as char));
+        if !root.is_dir() {
+            continue;
+        }
+        for segments in DRIVE_SUBPATHS {
+            let mut dir = root.clone();
+            for segment in *segments {
+                dir.push(segment);
+            }
+            let exe = dir.join("prismlauncher.exe");
+            if exe.is_file() {
+                let data_dir = resolve_data_dir_for_binary(&exe)?;
+                return Some(PrismInstallation {
+                    executable: PrismExecutable::Binary(exe),
+                    data_dir,
+                });
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn detect_windows_registry_candidates() -> Vec<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let mut out = Vec::new();
+    let uninstall_keys = [
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\PrismLauncher",
+        r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\PrismLauncher",
+        r"HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\PrismLauncher",
+    ];
+    for key in uninstall_keys {
+        if let Ok(output) = Command::new("reg")
+            .args(["query", key, "/v", "InstallLocation"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            && output.status.success()
+            && let Some(val) = parse_reg_query_value(&String::from_utf8_lossy(&output.stdout))
+        {
+            out.push(PathBuf::from(val.trim_matches('"')).join("prismlauncher.exe"));
+        }
+        if let Ok(output) = Command::new("reg")
+            .args(["query", key, "/v", "DisplayIcon"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            && output.status.success()
+            && let Some(val) = parse_reg_query_value(&String::from_utf8_lossy(&output.stdout))
+            && let Some(path) = extract_exe_from_command(&val)
+        {
+            out.push(path);
+        }
+    }
+
+    let protocol_keys = [
+        r"HKCU\Software\Classes\prismlauncher\shell\open\command",
+        r"HKLM\Software\Classes\prismlauncher\shell\open\command",
+    ];
+    for key in protocol_keys {
+        if let Ok(output) = Command::new("reg")
+            .args(["query", key, "/ve"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            && output.status.success()
+            && let Some(val) = parse_reg_query_value(&String::from_utf8_lossy(&output.stdout))
+            && let Some(path) = extract_exe_from_command(&val)
+        {
+            out.push(path);
+        }
+    }
+    out
+}
+
+#[cfg(any(windows, test))]
+fn parse_reg_query_value(stdout: &str) -> Option<String> {
+    for line in stdout.lines() {
+        for marker in ["REG_EXPAND_SZ", "REG_SZ"] {
+            if let Some((_, rest)) = line.split_once(marker) {
+                let value = rest.trim();
+                if !value.is_empty() {
+                    return Some(value.to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(any(windows, test))]
+fn extract_exe_from_command(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path_str = if let Some(after_quote) = trimmed.strip_prefix('"') {
+        after_quote.split('"').next()?.trim()
+    } else if let Some(idx) = trimmed.to_ascii_lowercase().find(".exe") {
+        &trimmed[..idx + 4]
+    } else {
+        trimmed.split(',').next()?.trim()
+    };
+    let clean = path_str.trim().trim_end_matches(",0");
+    (!clean.is_empty()).then(|| PathBuf::from(clean))
 }
 
 #[cfg(target_os = "macos")]
@@ -238,10 +384,67 @@ fn detect_platform() -> Option<PrismInstallation> {
     None
 }
 
+/// Resolves a user-selected path (either `prismlauncher.exe`/`prismlauncher`, a folder containing
+/// it, or a macOS `.app` bundle) into the Prism Launcher binary path.
+pub fn normalize_manual_prism_path(picked: &Path) -> Option<PathBuf> {
+    if picked.is_dir() {
+        #[cfg(windows)]
+        {
+            let exe = picked.join("prismlauncher.exe");
+            return exe.is_file().then_some(exe);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let bundle_exe = picked.join("Contents").join("MacOS").join("prismlauncher");
+            if bundle_exe.is_file() {
+                return Some(bundle_exe);
+            }
+            let exe = picked.join("prismlauncher");
+            return exe.is_file().then_some(exe);
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let exe = picked.join("prismlauncher");
+            return exe.is_file().then_some(exe);
+        }
+    }
+    if picked.is_file() {
+        let name = picked.file_name()?.to_string_lossy().to_ascii_lowercase();
+        #[cfg(windows)]
+        let valid = name == "prismlauncher.exe";
+        #[cfg(not(windows))]
+        let valid = name == "prismlauncher";
+        return valid.then(|| picked.to_path_buf());
+    }
+    None
+}
+
+fn read_prism_cfg_dir(data_dir: &Path, key: &str) -> Option<PathBuf> {
+    let raw = fs::read_to_string(data_dir.join("prismlauncher.cfg")).ok()?;
+    let prefix = format!("{key}=");
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(val) = trimmed.strip_prefix(&prefix) {
+            let value = val.trim().trim_matches('"');
+            if value.is_empty() {
+                return None;
+            }
+            let path = PathBuf::from(value);
+            return Some(if path.is_absolute() {
+                path
+            } else {
+                data_dir.join(path)
+            });
+        }
+    }
+    None
+}
+
 fn resolve_data_dir_for_binary(exe: &Path) -> Option<PathBuf> {
-    // Respect Prism portable mode (portable.txt alongside executable).
+    // Respect Prism portable mode (portable.txt, or standalone prismlauncher.cfg + instances/).
     if let Some(parent) = exe.parent()
-        && parent.join("portable.txt").is_file()
+        && (parent.join("portable.txt").is_file()
+            || (parent.join("prismlauncher.cfg").is_file() && parent.join("instances").is_dir()))
     {
         return Some(parent.to_path_buf());
     }
@@ -518,6 +721,54 @@ mod tests {
         assert!(updated.contains("MaxMemAlloc=8192"));
         assert!(updated.contains("totalTimePlayed=99999"));
         assert!(updated.contains("[UI]\nmods_Page=kept"));
+        Ok(())
+    }
+
+    #[test]
+    fn parses_windows_registry_entries_in_spanish_and_english() {
+        let es_cmd = "\r\nHKEY_CURRENT_USER\\Software\\Classes\\prismlauncher\\shell\\open\\command\r\n    (Predeterminado)    REG_SZ    \"D:\\Games\\PrismLauncher\\prismlauncher.exe\" \"%1\"\r\n";
+        let val = parse_reg_query_value(es_cmd).expect("value parsed");
+        assert_eq!(
+            extract_exe_from_command(&val),
+            Some(PathBuf::from(r"D:\Games\PrismLauncher\prismlauncher.exe"))
+        );
+
+        let en_loc = "    InstallLocation    REG_SZ    E:\\Launchers\\Prism Launcher\r\n";
+        assert_eq!(
+            parse_reg_query_value(en_loc).as_deref(),
+            Some(r"E:\Launchers\Prism Launcher")
+        );
+
+        let icon = "    DisplayIcon    REG_SZ    F:\\Prism\\prismlauncher.exe,0\r\n";
+        let icon_val = parse_reg_query_value(icon).expect("icon parsed");
+        assert_eq!(
+            extract_exe_from_command(&icon_val),
+            Some(PathBuf::from(r"F:\Prism\prismlauncher.exe"))
+        );
+    }
+
+    #[test]
+    fn detects_portable_prism_and_custom_instance_dir() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let exe_name = if cfg!(windows) { "prismlauncher.exe" } else { "prismlauncher" };
+        let exe = dir.path().join(exe_name);
+        fs::write(&exe, b"")?;
+        fs::create_dir_all(dir.path().join("instances"))?;
+        let custom_instances = dir.path().join("custom-instances");
+        fs::write(
+            dir.path().join("prismlauncher.cfg"),
+            format!("[General]\nInstanceDir={}\nIconsDir=my-icons\n", custom_instances.display()),
+        )?;
+
+        assert_eq!(normalize_manual_prism_path(dir.path()), Some(exe.clone()));
+        assert_eq!(normalize_manual_prism_path(&exe), Some(exe.clone()));
+        let wrong = dir.path().join("other.exe");
+        fs::write(&wrong, b"")?;
+        assert_eq!(normalize_manual_prism_path(&wrong), None);
+
+        let found = detect(Some(&exe.display().to_string()), None).expect("detected override");
+        assert_eq!(found.data_dir, dir.path());
+        assert_eq!(found.instances_dir(), custom_instances);
         Ok(())
     }
 }

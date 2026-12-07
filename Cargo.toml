@@ -1,6 +1,6 @@
 [package]
 name = "dreamsborne-launcher"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 description = "Unofficial cross-platform Rust/GPUI instance updater and Prism Launcher bridge for the Dreamsborne community (Minecraft: Java Edition). Not approved by or associated with Mojang or Microsoft."
