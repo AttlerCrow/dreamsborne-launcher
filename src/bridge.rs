@@ -27,6 +27,7 @@ const OFFICIAL_STORE_AUMID: &str = "Microsoft.4297127D64EC6_8wekyb3d8bbwe!Minecr
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OfficialExecutable {
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Binary(PathBuf),
     #[cfg(windows)]
     WindowsStoreApp,
@@ -198,6 +199,7 @@ impl OfficialInstallation {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CurseForgeExecutable {
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Binary(PathBuf),
     #[cfg(target_os = "macos")]
     AppBundle(PathBuf),
