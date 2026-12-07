@@ -10,6 +10,7 @@ param(
     [Parameter(Mandatory)] [string] $Key,
     [Parameter(Mandatory)] [long] $Revision,
     [Parameter(Mandatory)] [string] $BaseUrl,
+    [ValidateSet('release', 'dev')] [string] $Channel = 'release',
     [string] $OutDir,
     [string] $Changelog = '',
     [switch] $BuildManualZip
@@ -34,8 +35,10 @@ $specDir = Split-Path -Parent $specPath
 $specObj = Get-Content -LiteralPath $specPath -Raw | ConvertFrom-Json
 $keyPath = (Resolve-Path -LiteralPath $Key).Path
 
+$manifestFileName = if ($Channel -eq 'dev') { 'pack-dev.json' } else { 'pack.json' }
 if (-not $OutDir) {
-    $OutDir = Join-Path (Split-Path -Parent $PSScriptRoot) "dist/pack-r$Revision"
+    $folderName = if ($Channel -eq 'dev') { "dist/pack-dev-r$Revision" } else { "dist/pack-r$Revision" }
+    $OutDir = Join-Path (Split-Path -Parent $PSScriptRoot) $folderName
 }
 $blobsDir = Join-Path $OutDir 'blobs'
 New-Item -ItemType Directory -Force -Path $blobsDir | Out-Null
@@ -147,7 +150,7 @@ try {
     & $openssl pkeyutl -verify -pubin -keyform DER -inkey $publicPath -rawin -in $payloadPath -sigfile $signaturePath | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Ed25519 verification failed.' }
 
-    $packOut = Join-Path $OutDir 'pack.json'
+    $packOut = Join-Path $OutDir $manifestFileName
     [IO.File]::WriteAllText($packOut, ([ordered]@{
         payload = [Convert]::ToBase64String([IO.File]::ReadAllBytes($payloadPath))
         signature = [Convert]::ToBase64String([IO.File]::ReadAllBytes($signaturePath))
@@ -174,14 +177,15 @@ try {
                 Copy-Item -LiteralPath $src -Destination $dest
             }
         }
-        $zipPath = Join-Path $OutDir "Dreamsborne-SMP-Pack-Manual-r$Revision.zip"
+        $zipPrefix = if ($Channel -eq 'dev') { 'Dreamsborne-Dev-Pack-Manual' } else { 'Dreamsborne-SMP-Pack-Manual' }
+        $zipPath = Join-Path $OutDir "$zipPrefix-r$Revision.zip"
         if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
         Compress-Archive -Path (Join-Path $manualStage '*') -DestinationPath $zipPath -CompressionLevel Optimal
         Write-Host "Manual pack ZIP: $zipPath"
     }
 
-    Write-Host "Signed pack manifest ready: $packOut"
-    Write-Host "Private blobs folder ready to rsync/scp: $blobsDir"
+    Write-Host "Signed pack manifest ($Channel) ready: $packOut"
+    Write-Host "Content-addressed blobs folder (shared across dev/release): $blobsDir"
 } finally {
     Remove-Item -LiteralPath $temp.FullName -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -9,10 +9,15 @@ use url::Url;
 
 use crate::files::{
     checked_file, download_manifest, get_response, https, https_url, is_hex_digest,
-    release_endpoint, release_key, verify_manifest,
+    release_key, verify_manifest,
 };
+#[cfg(not(feature = "dev"))]
+use crate::files::release_endpoint;
 
+#[cfg(not(feature = "dev"))]
 const MANIFEST_URL: Option<&str> = option_env!("DREAMSBORNE_UPDATE_URL");
+#[cfg(feature = "dev")]
+const DEV_MANIFEST_URL: Option<&str> = option_env!("DREAMSBORNE_DEV_UPDATE_URL");
 const MAX_EXE: u64 = 256 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -63,11 +68,28 @@ impl ReadyUpdate {
 }
 
 pub fn enabled() -> bool {
-    MANIFEST_URL.is_some_and(|v| !v.trim().is_empty())
-        || option_env!("DREAMSBORNE_RELEASE_REPO").is_some_and(|v| !v.trim().is_empty())
+    #[cfg(feature = "dev")]
+    {
+        // Keep self-update disabled on dev builds by default so public releases never overwrite a
+        // local developer binary unless a dedicated dev update feed is compiled in.
+        DEV_MANIFEST_URL.is_some_and(|v| !v.trim().is_empty())
+    }
+    #[cfg(not(feature = "dev"))]
+    {
+        MANIFEST_URL.is_some_and(|v| !v.trim().is_empty())
+            || option_env!("DREAMSBORNE_RELEASE_REPO").is_some_and(|v| !v.trim().is_empty())
+    }
 }
 
 pub fn check(root: &Path) -> Result<Option<ReadyUpdate>> {
+    #[cfg(feature = "dev")]
+    let manifest_url = {
+        let Some(raw) = DEV_MANIFEST_URL.filter(|v| !v.trim().is_empty()) else {
+            return Ok(None);
+        };
+        https_url(raw)?
+    };
+    #[cfg(not(feature = "dev"))]
     let manifest_url = release_endpoint(MANIFEST_URL, "latest/download/launcher.json")?
         .context("Falta la URL de actualizaciones del launcher")?;
     let public_key = release_key()?;

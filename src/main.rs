@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bridge;
+mod channel;
 mod files;
 mod game;
 mod pack;
@@ -55,7 +56,7 @@ fn lock(root: &Path, after_update: bool) -> Result<File> {
             Err(TryLockError::WouldBlock) if after_update && Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            Err(TryLockError::WouldBlock) => bail!("Dreamsborne Launcher ya está abierto"),
+            Err(TryLockError::WouldBlock) => bail!(channel::ALREADY_RUNNING_MESSAGE),
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
     }
@@ -64,7 +65,7 @@ fn lock(root: &Path, after_update: bool) -> Result<File> {
 #[cfg(windows)]
 fn message_box(message: &str) {
     let text: Vec<u16> = message.encode_utf16().chain([0]).collect();
-    let title: Vec<u16> = "Dreamsborne Launcher".encode_utf16().chain([0]).collect();
+    let title: Vec<u16> = channel::APP_TITLE.encode_utf16().chain([0]).collect();
     // The strings are NUL terminated and live until the call returns.
     unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(

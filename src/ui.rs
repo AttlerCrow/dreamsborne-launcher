@@ -563,11 +563,13 @@ impl Launcher {
                                 LaunchOutcome::OpenedLauncher(kind) => Session::Notice(
                                     match view.lang() {
                                         Language::Es => format!(
-                                            "Dreamsborne SMP listo en {} · pulsa Jugar allí",
+                                            "{} listo en {} · pulsa Jugar allí",
+                                            crate::channel::INSTANCE_DISPLAY_NAME,
                                             kind.name()
                                         ),
                                         Language::En => format!(
-                                            "Dreamsborne SMP synced in {} · click Play there",
+                                            "{} synced in {} · click Play there",
+                                            crate::channel::INSTANCE_DISPLAY_NAME,
                                             kind.name()
                                         ),
                                     },
@@ -834,7 +836,10 @@ fn find_custom_banner(root: &std::path::Path) -> Option<PathBuf> {
 }
 
 fn pixel_icon(asset: &'static str, size_px: f32) -> gpui::Img {
-    img(asset).size(px(size_px)).flex_none()
+    img(asset)
+        .size(px(size_px))
+        .object_fit(ObjectFit::Contain)
+        .flex_none()
 }
 
 fn pixel_dot(color: u32) -> Div {
@@ -1135,7 +1140,7 @@ fn sidebar_row(
                 .child(
                     div()
                         .when(dimmed, |el| el.opacity(0.45))
-                        .child(pixel_icon(icon_asset, 22.)),
+                        .child(pixel_icon(icon_asset, 26.)),
                 )
                 .child(
                     div()
@@ -1303,7 +1308,7 @@ impl Launcher {
                         sidebar_row(
                             "inst-smp",
                             "icons/smp.png",
-                            "Dreamsborne SMP",
+                            crate::channel::INSTANCE_DISPLAY_NAME,
                             Some(
                                 self.pack
                                     .as_ref()
@@ -1376,7 +1381,10 @@ impl Launcher {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(caption(concat!("v", env!("CARGO_PKG_VERSION")), SUBTLE))
+                            .child(caption(
+                                crate::channel::VERSION_LABEL,
+                                if crate::channel::IS_DEV { 0xf5a623 } else { SUBTLE },
+                            ))
                             .child(caption(format!("{} GB", self.settings.memory_gb), SUBTLE)),
                     ),
             )
@@ -1410,10 +1418,30 @@ impl Launcher {
                     .child(
                         div()
                             .px_2()
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(MUTED))
-                            .child("DREAMSBORNE SMP"),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(MUTED))
+                                    .child("DREAMSBORNE SMP"),
+                            )
+                            .when(crate::channel::IS_DEV, |row| {
+                                row.child(
+                                    div()
+                                        .px_1p5()
+                                        .py(px(1.))
+                                        .bg(rgb(0x4a3108))
+                                        .border_1()
+                                        .border_color(rgb(0xf5a623))
+                                        .text_xs()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(0xf5a623))
+                                        .child("DEV"),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -2050,7 +2078,12 @@ impl Launcher {
             .map_or("Prism Launcher", LauncherKind::name);
         let folder_hint = game::instance_folder(&self.root, &self.settings, &self.detected)
             .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "PrismLauncher/instances/Dreamsborne-SMP".to_owned());
+            .unwrap_or_else(|| {
+                format!(
+                    "PrismLauncher/instances/{}",
+                    crate::channel::DEFAULT_INSTANCE_ID
+                )
+            });
 
         let mut body = div()
             .flex_1()
@@ -2192,10 +2225,12 @@ impl Launcher {
                         .child(label(
                             match self.lang() {
                                 Language::Es => format!(
-                                    "Pulsa Actualizar para crear la instancia Dreamsborne-SMP (Minecraft 26.3 + Fabric 0.20.0) en {active_name}."
+                                    "Pulsa Actualizar para crear la instancia {} (Minecraft 26.3 + Fabric 0.20.0) en {active_name}.",
+                                    crate::channel::DEFAULT_INSTANCE_ID
                                 ),
                                 Language::En => format!(
-                                    "Click Update to create the Dreamsborne-SMP instance (Minecraft 26.3 + Fabric 0.20.0) in {active_name}."
+                                    "Click Update to create the {} instance (Minecraft 26.3 + Fabric 0.20.0) in {active_name}.",
+                                    crate::channel::DEFAULT_INSTANCE_ID
                                 ),
                             },
                             MUTED,
@@ -2224,8 +2259,8 @@ impl Launcher {
         let heading = self
             .pack
             .as_ref()
-            .map(|p| format!("Dreamsborne SMP · Rev. {}", p.revision))
-            .unwrap_or_else(|| "Dreamsborne SMP".to_owned());
+            .map(|p| format!("{} · Rev. {}", crate::channel::INSTANCE_DISPLAY_NAME, p.revision))
+            .unwrap_or_else(|| crate::channel::INSTANCE_DISPLAY_NAME.to_owned());
         let changelog = self
             .pack
             .as_ref()
@@ -2889,7 +2924,7 @@ pub fn launch_app(
                     window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
                     window_min_size: Some(gpui::size(px(880.), px(560.))),
                     titlebar: Some(gpui::TitlebarOptions {
-                        title: Some("Dreamsborne Launcher".into()),
+                        title: Some(crate::channel::APP_TITLE.into()),
                         ..Default::default()
                     }),
                     ..Default::default()

@@ -19,7 +19,7 @@ use crate::{
     settings::{LauncherKind, Settings, is_safe_instance_id},
 };
 
-pub const OFFICIAL_PROFILE_KEY: &str = "dreamsborne-smp";
+pub const OFFICIAL_PROFILE_KEY: &str = crate::channel::OFFICIAL_PROFILE_KEY;
 pub const CURSEFORGE_INSTANCE_GUID: &str = "d8e4b50e-534d-5000-8000-647265616d73";
 const FABRIC_PROFILE_MAX_BYTES: u64 = 512 * 1024;
 #[cfg(windows)]
@@ -596,7 +596,7 @@ fn is_expected_launcher_data_dir(path: &Path) -> bool {
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|name| {
-                name == "Dreamsborne SMP Launcher" || name == "dreamsborne-smp-launcher"
+                name == crate::channel::DATA_DIR_NAME || name == crate::channel::DATA_DIR_NAME_UNIX
             })
 }
 
@@ -1413,7 +1413,7 @@ mod tests {
     #[test]
     fn uninstall_everything_cleans_all_three_bridges_and_launcher_data() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let root = dir.path().join("Dreamsborne SMP Launcher");
+        let root = dir.path().join(crate::channel::DATA_DIR_NAME);
         let prism_data = dir.path().join("prism-data");
         let dot_mc = dir.path().join(".minecraft");
         let cf_data = dir.path().join("cf-appdata");
@@ -1438,8 +1438,8 @@ mod tests {
         };
 
         prism::ensure_instance_files(
-            &prism_data.join("instances/Dreamsborne-SMP"),
-            "Dreamsborne SMP",
+            &prism_data.join("instances").join(crate::channel::DEFAULT_INSTANCE_ID),
+            crate::channel::INSTANCE_DISPLAY_NAME,
             "26.3",
             "0.20.0",
             &settings,
@@ -1448,8 +1448,8 @@ mod tests {
         )?;
         detected.official.as_ref().unwrap().ensure_instance_files(
             &root,
-            "Dreamsborne-SMP",
-            "Dreamsborne SMP",
+            crate::channel::DEFAULT_INSTANCE_ID,
+            crate::channel::INSTANCE_DISPLAY_NAME,
             "26.3",
             "0.20.0",
             &settings,
@@ -1458,8 +1458,8 @@ mod tests {
         )?;
         detected.curseforge.as_ref().unwrap().ensure_instance_files(
             &root,
-            "Dreamsborne-SMP",
-            "Dreamsborne SMP",
+            crate::channel::DEFAULT_INSTANCE_ID,
+            crate::channel::INSTANCE_DISPLAY_NAME,
             "26.3",
             "0.20.0",
             &settings,
@@ -1473,10 +1473,21 @@ mod tests {
         assert!(summary.removed_official);
         assert!(summary.removed_curseforge);
         assert!(summary.cleaned_data_dir);
-        assert!(!prism_data.join("instances/Dreamsborne-SMP").exists());
+        assert!(
+            !prism_data
+                .join("instances")
+                .join(crate::channel::DEFAULT_INSTANCE_ID)
+                .exists()
+        );
         assert!(!root.join("settings.json").exists());
         assert!(!root.join("cache").exists());
         assert!(is_expected_launcher_data_dir(&root));
+        let other_channel_dir = if crate::channel::IS_DEV {
+            dir.path().join("Dreamsborne SMP Launcher")
+        } else {
+            dir.path().join("Dreamsborne SMP Launcher Dev")
+        };
+        assert!(!is_expected_launcher_data_dir(&other_channel_dir));
         assert!(!is_expected_launcher_data_dir(dir.path()));
         Ok(())
     }

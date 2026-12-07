@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::{
     bridge::DetectedLaunchers,
+    channel,
     pack::Pack,
     prism::{self, PRISM_DOWNLOAD_URL},
     settings::{LauncherKind, Settings},
@@ -30,7 +31,7 @@ type Report = Arc<dyn Fn(Progress) + Send + Sync>;
 
 const DEFAULT_MINECRAFT: &str = "26.3";
 const DEFAULT_FABRIC: &str = "0.20.0";
-const INSTANCE_DISPLAY_NAME: &str = "Dreamsborne SMP";
+const INSTANCE_DISPLAY_NAME: &str = channel::INSTANCE_DISPLAY_NAME;
 
 pub fn default_server() -> String {
     setting("DREAMSBORNE_SERVER", option_env!("DREAMSBORNE_SERVER"))
@@ -44,7 +45,7 @@ pub fn effective_server(pack: Option<&Pack>) -> String {
 }
 
 fn setting(name: &str, compiled: Option<&str>) -> Option<String> {
-    let local = cfg!(debug_assertions)
+    let local = channel::allow_runtime_overrides()
         .then(|| env::var(name).ok())
         .flatten();
     local
@@ -53,7 +54,7 @@ fn setting(name: &str, compiled: Option<&str>) -> Option<String> {
 }
 
 pub fn data_dir() -> Result<PathBuf> {
-    if cfg!(debug_assertions)
+    if channel::allow_runtime_overrides()
         && let Some(path) = env::var_os("DREAMSBORNE_DATA_DIR")
     {
         let root = PathBuf::from(path);
@@ -73,7 +74,7 @@ fn platform_data_dir() -> Result<PathBuf> {
     Ok(PathBuf::from(
         env::var_os("LOCALAPPDATA").context("Windows no indicó LOCALAPPDATA")?,
     )
-    .join("Dreamsborne SMP Launcher"))
+    .join(channel::DATA_DIR_NAME))
 }
 
 #[cfg(target_os = "macos")]
@@ -81,18 +82,18 @@ fn platform_data_dir() -> Result<PathBuf> {
     Ok(PathBuf::from(env::var_os("HOME").context("macOS no indicó HOME")?)
         .join("Library")
         .join("Application Support")
-        .join("Dreamsborne SMP Launcher"))
+        .join(channel::DATA_DIR_NAME))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn platform_data_dir() -> Result<PathBuf> {
     if let Some(xdg) = env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(xdg).join("dreamsborne-smp-launcher"));
+        return Ok(PathBuf::from(xdg).join(channel::DATA_DIR_NAME_UNIX));
     }
     Ok(PathBuf::from(env::var_os("HOME").context("Linux no indicó HOME")?)
         .join(".local")
         .join("share")
-        .join("dreamsborne-smp-launcher"))
+        .join(channel::DATA_DIR_NAME_UNIX))
 }
 
 pub fn latest_log_path(

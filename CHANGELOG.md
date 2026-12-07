@@ -8,13 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Isolated `dev` Cargo feature (`--features dev`) with dedicated data directory (`Dreamsborne SMP Launcher Dev`), separate `launcher.lock`, separate default instance (`Dreamsborne-Dev` / Official profile `dreamsborne-dev`), `pack-dev.json` channel, runtime env overrides in release-dev builds, visible `DEV` header badge and `-dev` version label, and self-update disabled by default so public releases never overwrite a local developer binary.
+- `-Channel release|dev` option in `scripts/Publish-Pack.ps1` (emitting `pack-dev.json` in `dev` while sharing content-addressed SHA-256 `blobs/`) and `scripts/Build-DevLauncher.ps1` helper script (PowerShell 5.1 & 7+ compatible).
 - `AGENTS.md`, `CONTRIBUTING.md`, and `PRIVACY.md` defining Conventional Commits, SSH Ed25519-signed tags/commits, SemVer synchronization, release checklists, and zero-telemetry privacy guarantees.
 - `scripts/Publish-LauncherRelease.ps1` helper for reproducible local release verification, `SHA256SUMS.txt` generation, Ed25519 `launcher.json` signing, GitHub Release publishing, and optional CDN mirror synchronization.
 - Code signing & release integrity policy in `SECURITY.md` and `README.md` (including `SHA256SUMS.txt` verification steps and SignPath Foundation open-source code signing alignment).
 - Hardened `.github/workflows/ci.yml` (`clippy -D warnings`) and `.github/workflows/release-launcher.yml` (`SHA256SUMS.txt`, SLSA build provenance attestations, changelog-driven release notes, updated macOS runners).
 
 ### Changed
+- Replaced the 16×16 placeholder launcher icons with crisp 128×128 transparent icons for Prism Launcher, the Official Minecraft Launcher, CurseForge, and the transparent `DB SMP` badge in `assets/icons/`, with `ObjectFit::Contain` and `26px` sidebar sizing.
 - Clarified `SECURITY.md` to accurately describe the non-sensitive `accounts.json` presence check added in `v0.2.2` (checks only whether the `accounts` array is non-empty; never reads or transmits credentials or tokens).
+
+### Fixed
+- Triggered a clean transient directory-change nudge inside Prism Launcher's `instances/` folder after persisting a brand-new `instance.cfg` (and before launching an unlaunched instance) so an already-running Prism Launcher window immediately indexes the new instance instead of rejecting `-l <id>` with `resolves to nothing`.
 
 ## [0.2.2] - 2026-12-06
 

@@ -26,7 +26,11 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Run unit tests
+      - name: Run unit tests (release channel)
         run: cargo test --locked
-      - name: Run clippy
+      - name: Run unit tests (dev channel)
+        run: cargo test --locked --features dev
+      - name: Run clippy (release channel)
         run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Run clippy (dev channel)
+        run: cargo clippy --all-targets --locked --features dev -- -D warnings

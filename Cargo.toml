@@ -6,6 +6,13 @@ license = "AGPL-3.0-or-later"
 description = "Unofficial cross-platform Rust/GPUI instance updater and Prism Launcher bridge for the Dreamsborne community (Minecraft: Java Edition). Not approved by or associated with Mojang or Microsoft."
 publish = false
 
+[features]
+default = []
+# Isolated development/staging build: separate data_dir, lock file, Prism/Official instance,
+# pack-dev.json manifest channel, runtime env overrides, visible DEV badge, and self-update off
+# by default so public releases never overwrite a local developer executable.
+dev = []
+
 [dependencies]
 anyhow = "1"
 async-channel = "2"

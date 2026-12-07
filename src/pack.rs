@@ -13,6 +13,7 @@ use tempfile::NamedTempFile;
 use url::Url;
 
 use crate::{
+    channel,
     files::{
         checked_file_hashes, download_manifest, get_response, https, https_url, is_hex_digest,
         parse_verifying_key, release_endpoint, release_key, validate_relative_path,
@@ -109,17 +110,17 @@ pub struct InstalledPack {
 }
 
 fn manifest_url() -> Result<Option<Url>> {
-    let runtime_override = cfg!(debug_assertions)
+    let runtime_override = channel::allow_runtime_overrides()
         .then(|| std::env::var("DREAMSBORNE_PACK_MANIFEST_URL").ok())
         .flatten();
     if let Some(raw) = runtime_override.filter(|v| !v.trim().is_empty()) {
         return https_url(&raw).map(Some);
     }
-    release_endpoint(PACK_URL, "download/pack/pack.json")
+    release_endpoint(PACK_URL, channel::PACK_MANIFEST_FALLBACK_PATH)
 }
 
 fn manifest_token() -> Option<String> {
-    let runtime_override = cfg!(debug_assertions)
+    let runtime_override = channel::allow_runtime_overrides()
         .then(|| std::env::var("DREAMSBORNE_PACK_TOKEN").ok())
         .flatten();
     runtime_override
@@ -128,7 +129,7 @@ fn manifest_token() -> Option<String> {
 }
 
 fn verifying_key() -> Result<ed25519_dalek::VerifyingKey> {
-    if cfg!(debug_assertions)
+    if channel::allow_runtime_overrides()
         && let Ok(raw) = std::env::var("DREAMSBORNE_UPDATE_KEY")
         && !raw.trim().is_empty()
     {
@@ -148,7 +149,7 @@ impl Pack {
             file.take(256 * 1024 + 1).read_to_end(&mut bytes)?;
             return Self::signed(&bytes).map(Some);
         }
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, feature = "dev"))]
         if let Ok(raw) = fs::read_to_string(root.join("dev-pack.json")) {
             let pack: Self = serde_json::from_str(&raw)?;
             pack.validate()?;
