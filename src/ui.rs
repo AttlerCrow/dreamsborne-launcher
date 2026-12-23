@@ -1313,7 +1313,7 @@ impl Launcher {
                                 self.pack
                                     .as_ref()
                                     .map(|p| format!("{} · Fabric {}", p.minecraft, p.fabric))
-                                    .unwrap_or_else(|| "26.3 · Fabric".to_owned())
+                                    .unwrap_or_else(|| "26.4 · Fabric".to_owned())
                                     .into(),
                             ),
                             true,
@@ -1688,7 +1688,7 @@ impl Launcher {
                 "Minecraft {} · Fabric {} · Rev. {}",
                 p.minecraft, p.fabric, p.revision
             ),
-            None => "Minecraft 26.3 · Fabric 0.20.0".to_owned(),
+            None => "Minecraft 26.4 · Fabric 0.20.1".to_owned(),
         };
 
         let mut banner = div()
@@ -2225,11 +2225,11 @@ impl Launcher {
                         .child(label(
                             match self.lang() {
                                 Language::Es => format!(
-                                    "Pulsa Actualizar para crear la instancia {} (Minecraft 26.3 + Fabric 0.20.0) en {active_name}.",
+                                    "Pulsa Actualizar para crear la instancia {} (Minecraft 26.4 + Fabric 0.20.1) en {active_name}.",
                                     crate::channel::DEFAULT_INSTANCE_ID
                                 ),
                                 Language::En => format!(
-                                    "Click Update to create the {} instance (Minecraft 26.3 + Fabric 0.20.0) in {active_name}.",
+                                    "Click Update to create the {} instance (Minecraft 26.4 + Fabric 0.20.1) in {active_name}.",
                                     crate::channel::DEFAULT_INSTANCE_ID
                                 ),
                             },

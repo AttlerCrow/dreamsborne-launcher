@@ -26,7 +26,8 @@ const PACK_URL: Option<&str> = option_env!("DREAMSBORNE_PACK_MANIFEST_URL");
 const PACK_TOKEN: Option<&str> = option_env!("DREAMSBORNE_PACK_TOKEN");
 const CACHE: &str = "pack.json";
 const MANAGED_INDEX: &str = "managed-files.json";
-const ALLOWED_EXTRA_ROOTS: &[&str] = &["config", "shaderpacks", "resourcepacks", "dreamsborne-pack"];
+const ALLOWED_EXTRA_ROOTS: &[&str] =
+    &["config", "shaderpacks", "resourcepacks", "dreamsborne-pack"];
 const ALLOWED_RP_ROOTS: &[&str] = &["dreamsborne-pack", "resourcepacks"];
 static REFRESH: Mutex<()> = Mutex::new(());
 
@@ -204,6 +205,27 @@ impl Pack {
             .collect()
     }
 
+    /// Filenames of launcher-managed shaderpacks declared under `shaderpacks/*.zip`.
+    pub fn managed_shaderpacks(&self) -> Vec<String> {
+        let mut seen = HashSet::new();
+        let mut packs = Vec::new();
+        for file in &self.files {
+            if file.policy != FilePolicy::Managed {
+                continue;
+            }
+            let normalized = file.path.replace('\\', "/");
+            if let Some(name) = normalized.strip_prefix("shaderpacks/")
+                && !name.is_empty()
+                && !name.contains('/')
+                && name.to_ascii_lowercase().ends_with(".zip")
+                && seen.insert(name.to_ascii_lowercase())
+            {
+                packs.push(name.to_owned());
+            }
+        }
+        packs
+    }
+
     pub fn needs_update(&self, root: &Path) -> bool {
         let installed = fs::read_to_string(root.join("installed-pack"))
             .ok()
@@ -283,7 +305,10 @@ impl Pack {
             );
             https_url(&rp.url)?;
         }
-        ensure!(self.files.len() <= 500, "Demasiados archivos auxiliares en el pack");
+        ensure!(
+            self.files.len() <= 500,
+            "Demasiados archivos auxiliares en el pack"
+        );
         let mut extra_paths = HashSet::new();
         for extra in &self.files {
             validate_relative_path(&extra.path, ALLOWED_EXTRA_ROOTS)?;
@@ -314,19 +339,6 @@ impl Pack {
         fs::create_dir_all(&mods_dir)?;
         fs::create_dir_all(minecraft_dir)?;
 
-        // Clean any obsolete or disabled mod JARs in the Prism instance's mods folder.
-        let expected_names: HashSet<_> = active_mods
-            .iter()
-            .map(|entry| entry.name.to_ascii_lowercase())
-            .collect();
-        for entry in fs::read_dir(&mods_dir)? {
-            let entry = entry?;
-            let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if lower.ends_with(".jar") && !expected_names.contains(&lower) {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
-
         let cache = root.join("cache");
         fs::create_dir_all(&cache)?;
         let agent = https();
@@ -334,7 +346,8 @@ impl Pack {
         let token = manifest_token();
         let bearer = origin.as_ref().zip(token.as_deref());
 
-        let total = active_mods.len() + usize::from(self.resource_pack.is_some()) + self.files.len();
+        let total =
+            active_mods.len() + usize::from(self.resource_pack.is_some()) + self.files.len();
         let mut step = 0usize;
 
         for entry in &active_mods {
@@ -428,6 +441,20 @@ impl Pack {
             }
         }
 
+        // Delay cleanup until every new artifact has been verified.
+        let expected_names: HashSet<_> = active_mods
+            .iter()
+            .map(|entry| entry.name.to_ascii_lowercase())
+            .collect();
+        for entry in fs::read_dir(&mods_dir)? {
+            let entry = entry?;
+            let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if lower.ends_with(".jar") && !expected_names.contains(&lower) {
+                fs::remove_file(entry.path())
+                    .with_context(|| format!("No se pudo retirar {}", entry.path().display()))?;
+            }
+        }
+
         cleanup_obsolete_managed(root, minecraft_dir, &new_managed)?;
 
         let mut marker = NamedTempFile::new_in(root)?;
@@ -458,6 +485,58 @@ pub fn write_client_state(
     tmp.write_all(&bytes)?;
     tmp.as_file().sync_all()?;
     tmp.persist(dir.join("client-state.json"))?;
+    Ok(())
+}
+
+/// Ensures `<minecraft_dir>/options.txt` sets `chunkSectionFadeInTime:0.0` so freshly created
+/// and synced instances start with vanilla chunk fade-in disabled out of the box.
+pub fn ensure_default_minecraft_options(minecraft_dir: &Path) -> Result<()> {
+    fs::create_dir_all(minecraft_dir)?;
+    let path = minecraft_dir.join("options.txt");
+    let existing = match fs::read_to_string(&path) {
+        Ok(content) => Some(content),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+
+    let updated = match existing.as_deref() {
+        None => "chunkSectionFadeInTime:0.0\n".to_owned(),
+        Some(content) => {
+            let line_ending = if content.contains("\r\n") { "\r\n" } else { "\n" };
+            let mut found = false;
+            let mut changed = false;
+            let mut lines: Vec<String> = content
+                .lines()
+                .map(|line| {
+                    if let Some((key, val)) = line.split_once(':')
+                        && key.trim() == "chunkSectionFadeInTime"
+                    {
+                        found = true;
+                        if val.trim() != "0.0" {
+                            changed = true;
+                            return "chunkSectionFadeInTime:0.0".to_owned();
+                        }
+                    }
+                    line.to_owned()
+                })
+                .collect();
+            if !found {
+                lines.push("chunkSectionFadeInTime:0.0".to_owned());
+                changed = true;
+            }
+            if !changed {
+                return Ok(());
+            }
+            let mut out = lines.join(line_ending);
+            out.push_str(line_ending);
+            out
+        }
+    };
+
+    let mut tmp = NamedTempFile::new_in(minecraft_dir)?;
+    tmp.write_all(updated.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path)?;
     Ok(())
 }
 
@@ -595,6 +674,190 @@ mod tests {
         }
     }
 
+    /// Exercise two signed release directories without touching a player instance.
+    #[test]
+    #[ignore = "requires signed pack directories and their content-addressed blobs"]
+    fn upgrade_signed_release_directories() -> Result<()> {
+        let previous = PathBuf::from(std::env::var("DREAMSBORNE_PREVIOUS_PACK_DIR")?);
+        let staged = PathBuf::from(std::env::var("DREAMSBORNE_STAGED_PACK_DIR")?);
+        let filename = if channel::IS_DEV {
+            "pack-dev.json"
+        } else {
+            "pack.json"
+        };
+        let old = Pack::signed(&fs::read(previous.join(filename))?)?;
+        let next = Pack::signed(&fs::read(staged.join(filename))?)?;
+        assert!(next.revision > old.revision);
+        let mut tampered: serde_json::Value =
+            serde_json::from_slice(&fs::read(staged.join(filename))?)?;
+        let signature = tampered["signature"]
+            .as_str()
+            .context("missing signature")?;
+        let first = if signature.starts_with('A') { 'B' } else { 'A' };
+        tampered["signature"] = serde_json::json!(format!(
+            "{first}{}",
+            signature.get(1..).context("empty signature")?
+        ));
+        assert!(Pack::signed(&serde_json::to_vec(&tampered)?).is_err());
+        for all_optional in [false, true] {
+            let temp = tempfile::tempdir()?;
+            let root = temp.path();
+            let mc = root.join("minecraft");
+            let cache = root.join("cache");
+            fs::create_dir(&cache)?;
+            for (pack, source) in [(&old, &previous), (&next, &staged)] {
+                let mut settings = Settings::default();
+                if all_optional {
+                    for (_, meta) in pack.optional_mods() {
+                        settings.set_optional_enabled(&meta.id, true);
+                    }
+                }
+                for hash in pack
+                    .mods
+                    .iter()
+                    .map(|m| &m.sha256)
+                    .chain(pack.files.iter().map(|f| &f.sha256))
+                    .chain(pack.resource_pack.iter().map(|rp| &rp.sha256))
+                {
+                    if !cache.join(hash).exists() {
+                        fs::copy(source.join("blobs").join(hash), cache.join(hash))?;
+                    }
+                }
+                let mut preserved = Vec::new();
+                for file in &pack.files {
+                    if file.policy == FilePolicy::DefaultOnce {
+                        let path = mc.join(&file.path);
+                        fs::create_dir_all(path.parent().context("config parent")?)?;
+                        fs::write(&path, b"user preference")?;
+                        preserved.push(path);
+                    }
+                }
+                assert!(pack.needs_update(root));
+                let installed = pack.install(root, &mc, &settings, false, |_, _, _| {})?;
+                assert!(!pack.needs_update(root));
+                let mods = mc.join("mods");
+                for path in preserved {
+                    assert_eq!(fs::read(path)?, b"user preference");
+                }
+                let active = pack.active_mods(&settings);
+                assert_eq!(fs::read_dir(&mods)?.count(), active.len());
+                for entry in active {
+                    assert!(file_matches(
+                        &mods.join(&entry.name),
+                        entry.size,
+                        &entry.sha256
+                    )?);
+                }
+                if let Some(rp) = &pack.resource_pack {
+                    let path = installed
+                        .resource_pack_zip
+                        .context("missing installed pack")?;
+                    assert!(file_matches(&path, rp.size, &rp.sha256)?);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn truncated_artifact_cannot_replace_an_installed_file() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let target = root.path().join("installed.jar");
+        fs::write(&target, b"working")?;
+        let hash = format!("{:x}", Sha256::digest(b"complete"));
+        assert!(checked_file_hashes(&b"part"[..], root.path(), 8, &hash, None).is_err());
+        assert_eq!(fs::read(&target)?, b"working");
+        assert_eq!(fs::read_dir(root.path())?.count(), 1);
+        checked_file_hashes(&b"complete"[..], root.path(), 8, &hash, None)?.persist(&target)?;
+        assert_eq!(fs::read(&target)?, b"complete");
+        Ok(())
+    }
+
+    #[test]
+    fn upgrades_both_channels_from_cached_blobs_and_tracks_revision() -> Result<()> {
+        for previous in [2, 30] {
+            let temp = tempfile::tempdir()?;
+            let root = temp.path();
+            let mc = root.join("minecraft");
+            let old = mc.join("mods/dreams-core-26.3.jar");
+            fs::create_dir_all(mc.join("mods"))?;
+            fs::create_dir_all(root.join("cache"))?;
+            fs::write(&old, b"old")?;
+            fs::write(root.join("installed-pack"), previous.to_string())?;
+
+            let mut pack = sample_pack();
+            pack.minecraft = "26.4".into();
+            pack.fabric = "0.20.1".into();
+            pack.revision = previous + 1;
+            pack.resource_pack = None;
+            pack.files.clear();
+            let bytes = b"new client jar";
+            let entry = &mut pack.mods[0];
+            entry.name = "dreams-core-26.4.jar".into();
+            entry.size = bytes.len() as u64;
+            entry.sha256 = format!("{:x}", Sha256::digest(bytes));
+            fs::write(root.join("cache").join(&entry.sha256), bytes)?;
+            pack.validate()?;
+            assert!(pack.needs_update(root));
+            pack.install(root, &mc, &Settings::default(), false, |_, _, _| {})?;
+            assert!(!old.exists());
+            assert_eq!(fs::read(mc.join("mods/dreams-core-26.4.jar"))?, bytes);
+            assert!(!pack.needs_update(root));
+            assert!(!mc.join("mods/Flashback.jar").exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn signed_recovery_restores_known_artifacts_at_higher_revision() -> Result<()> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use ed25519_dalek::{Signer, SigningKey};
+        let key = SigningKey::from_bytes(&[42; 32]);
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let mc = root.join("minecraft");
+        fs::create_dir_all(root.join("cache"))?;
+        let mut pack = sample_pack();
+        pack.minecraft = "26.4".into();
+        pack.fabric = "0.20.1".into();
+        pack.files.clear();
+        pack.resource_pack = None;
+        pack.mods.truncate(1);
+        let good = b"verified artifact".as_slice();
+        let mut original = None;
+        for (revision, bytes) in [(1, good), (2, b"regression".as_slice()), (3, good)] {
+            pack.revision = revision;
+            let entry = &mut pack.mods[0];
+            entry.name = "dreams-core.jar".into();
+            entry.size = bytes.len() as u64;
+            entry.sha256 = format!("{:x}", Sha256::digest(bytes));
+            let blob = root.join("cache").join(&entry.sha256);
+            if revision < 3 {
+                fs::write(&blob, bytes)?;
+            }
+            let payload = serde_json::to_vec(&pack)?;
+            let envelope = serde_json::to_vec(&serde_json::json!({
+                "signature": STANDARD.encode(key.sign(&payload).to_bytes()),
+                "payload": STANDARD.encode(payload)
+            }))?;
+            let verified: Pack = verify_manifest(&envelope, &key.verifying_key())?;
+            verified.validate()?;
+            assert!(verified.needs_update(root));
+            verified.install(root, &mc, &Settings::default(), false, |_, _, _| {})?;
+            assert_eq!(fs::read(mc.join("mods/dreams-core.jar"))?, bytes);
+            assert!(!verified.needs_update(root));
+            if revision == 1 {
+                original = Some(verified);
+            }
+        }
+        assert!(
+            !original
+                .context("missing initial revision")?
+                .needs_update(root)
+        );
+        Ok(())
+    }
+
     #[test]
     fn validates_schema_v2_and_filters_optional_mods() -> Result<()> {
         let pack = sample_pack();
@@ -653,5 +916,92 @@ mod tests {
         assert_eq!(val["pack_revision"], 7);
         assert_eq!(val["pack_sha1"], sha1);
         Ok(())
+    }
+
+    #[test]
+    fn disables_chunk_section_fade_in_time_in_options_txt() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mc_dir = dir.path().join("minecraft");
+        let options_path = mc_dir.join("options.txt");
+
+        // Fresh instance: creates options.txt with chunkSectionFadeInTime:0.0.
+        ensure_default_minecraft_options(&mc_dir)?;
+        assert_eq!(fs::read_to_string(&options_path)?, "chunkSectionFadeInTime:0.0\n");
+
+        // Existing options.txt with vanilla 0.75: updates in place and preserves other settings.
+        fs::write(
+            &options_path,
+            "version:4671\r\nchunkSectionFadeInTime:0.75\r\nrenderDistance:16\r\n",
+        )?;
+        ensure_default_minecraft_options(&mc_dir)?;
+        assert_eq!(
+            fs::read_to_string(&options_path)?,
+            "version:4671\r\nchunkSectionFadeInTime:0.0\r\nrenderDistance:16\r\n"
+        );
+
+        // Existing options.txt without the key: appends chunkSectionFadeInTime:0.0.
+        fs::write(&options_path, "version:4671\nrenderDistance:12\n")?;
+        ensure_default_minecraft_options(&mc_dir)?;
+        assert_eq!(
+            fs::read_to_string(&options_path)?,
+            "version:4671\nrenderDistance:12\nchunkSectionFadeInTime:0.0\n"
+        );
+
+        // Already disabled: idempotent.
+        ensure_default_minecraft_options(&mc_dir)?;
+        assert_eq!(
+            fs::read_to_string(&options_path)?,
+            "version:4671\nrenderDistance:12\nchunkSectionFadeInTime:0.0\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn extracts_deduplicated_managed_shaderpacks_from_files() {
+        let mut pack = sample_pack();
+        pack.files = vec![
+            ExtraFile {
+                path: "shaderpacks/Dreamsborne-Default.zip".into(),
+                policy: FilePolicy::Managed,
+                size: 10,
+                sha256: "a".repeat(64),
+                url: "https://cdn.dreamsborne.example/default.zip".into(),
+            },
+            ExtraFile {
+                path: "shaderpacks/Dreamsborne-Dawn.zip".into(),
+                policy: FilePolicy::Managed,
+                size: 10,
+                sha256: "b".repeat(64),
+                url: "https://cdn.dreamsborne.example/dawn.zip".into(),
+            },
+            ExtraFile {
+                path: "shaderpacks/dreamsborne-default.zip".into(),
+                policy: FilePolicy::Managed,
+                size: 10,
+                sha256: "a".repeat(64),
+                url: "https://cdn.dreamsborne.example/default.zip".into(),
+            },
+            ExtraFile {
+                path: "shaderpacks/UserOptional.zip".into(),
+                policy: FilePolicy::DefaultOnce,
+                size: 10,
+                sha256: "c".repeat(64),
+                url: "https://cdn.dreamsborne.example/opt.zip".into(),
+            },
+            ExtraFile {
+                path: "config/dreams-shaderpacks/managed.json".into(),
+                policy: FilePolicy::Managed,
+                size: 10,
+                sha256: "d".repeat(64),
+                url: "https://cdn.dreamsborne.example/managed.json".into(),
+            },
+        ];
+        assert_eq!(
+            pack.managed_shaderpacks(),
+            vec![
+                "Dreamsborne-Default.zip".to_owned(),
+                "Dreamsborne-Dawn.zip".to_owned(),
+            ]
+        );
     }
 }

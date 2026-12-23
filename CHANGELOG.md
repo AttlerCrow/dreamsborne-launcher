@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Default to Minecraft 26.4 and Fabric Loader 0.20.1 for new Dev and SMP instances. Signed channel manifests continue to select the installed versions.
+- Ensure `options.txt` sets `chunkSectionFadeInTime:0.0` during instance sync so new and existing players start with chunk fade-in disabled out of the box.
+- Verify all new pack files before removing obsolete mods. If a locked JAR prevents cleanup, report the failure and leave the installed revision unchanged.
+
 ## [0.2.3] - 2026-12-07
 
 ### Added

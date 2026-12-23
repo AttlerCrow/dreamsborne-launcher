@@ -130,6 +130,7 @@ impl OfficialInstallation {
         settings: &Settings,
         resource_pack_zip: Option<&Path>,
         server: Option<&str>,
+        managed_shaderpacks: &[String],
     ) -> Result<()> {
         let mc_dir = self.minecraft_dir(root, instance_id);
         fs::create_dir_all(&mc_dir)?;
@@ -158,7 +159,7 @@ impl OfficialInstallation {
             "-Xmx{}G -Xms{}G -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC",
             settings.memory_gb, min_gb
         );
-        let extra = format_dreamsborne_jvm_args(resource_pack_zip, server);
+        let extra = format_dreamsborne_jvm_args(resource_pack_zip, server, managed_shaderpacks);
         if !extra.is_empty() {
             java_args.push(' ');
             java_args.push_str(&extra);
@@ -279,6 +280,7 @@ impl CurseForgeInstallation {
         settings: &Settings,
         resource_pack_zip: Option<&Path>,
         server: Option<&str>,
+        managed_shaderpacks: &[String],
     ) -> Result<()> {
         let inst_dir = self.instance_dir(instance_id);
         fs::create_dir_all(&inst_dir)?;
@@ -298,6 +300,7 @@ impl CurseForgeInstallation {
             settings,
             resource_pack_zip,
             server,
+            managed_shaderpacks,
         );
 
         write_json_atomic(&inst_dir.join("minecraftinstance.json"), &entry)?;
@@ -952,6 +955,7 @@ fn build_curseforge_instance_entry(
     settings: &Settings,
     resource_pack_zip: Option<&Path>,
     server: Option<&str>,
+    managed_shaderpacks: &[String],
 ) -> Value {
     let mut install_path = instance_dir.to_string_lossy().into_owned();
     let sep = std::path::MAIN_SEPARATOR;
@@ -983,7 +987,7 @@ fn build_curseforge_instance_entry(
         .and_then(Value::as_u64)
         .unwrap_or(0);
 
-    let java_args = format_dreamsborne_jvm_args(resource_pack_zip, server);
+    let java_args = format_dreamsborne_jvm_args(resource_pack_zip, server, managed_shaderpacks);
     let java_args_val = if java_args.is_empty() {
         Value::Null
     } else {
@@ -1320,6 +1324,7 @@ mod tests {
             &settings,
             Some(&rp),
             Some("play.dreamsborne.example:25565"),
+            &[],
         )?;
 
         assert!(
@@ -1394,6 +1399,7 @@ mod tests {
             &settings,
             None,
             Some("play.dreamsborne.example:25565"),
+            &[],
         )?;
 
         assert!(cf.instance_exists("Dreamsborne-SMP"));
@@ -1445,6 +1451,7 @@ mod tests {
             &settings,
             None,
             None,
+            &[],
         )?;
         detected.official.as_ref().unwrap().ensure_instance_files(
             &root,
@@ -1455,6 +1462,7 @@ mod tests {
             &settings,
             None,
             None,
+            &[],
         )?;
         detected.curseforge.as_ref().unwrap().ensure_instance_files(
             &root,
@@ -1465,6 +1473,7 @@ mod tests {
             &settings,
             None,
             None,
+            &[],
         )?;
         settings.save(&root)?;
 

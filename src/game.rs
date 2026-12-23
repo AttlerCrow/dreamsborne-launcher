@@ -29,8 +29,8 @@ pub enum LaunchOutcome {
 
 type Report = Arc<dyn Fn(Progress) + Send + Sync>;
 
-const DEFAULT_MINECRAFT: &str = "26.3";
-const DEFAULT_FABRIC: &str = "0.20.0";
+const DEFAULT_MINECRAFT: &str = "26.4";
+const DEFAULT_FABRIC: &str = "0.20.1";
 const INSTANCE_DISPLAY_NAME: &str = channel::INSTANCE_DISPLAY_NAME;
 
 pub fn default_server() -> String {
@@ -221,9 +221,14 @@ pub fn sync_instance(
         pack_revision,
         pack_sha1,
     )?;
+    crate::pack::ensure_default_minecraft_options(&minecraft_dir)?;
 
     let server_addr = effective_server(pack.as_ref());
     validate_server_addr(&server_addr)?;
+    let managed_shaderpacks = pack
+        .as_ref()
+        .map(Pack::managed_shaderpacks)
+        .unwrap_or_default();
 
     report(Progress::Working(
         format!("Configurando instancia {instance_id} en {}…", kind.name()),
@@ -245,6 +250,7 @@ pub fn sync_instance(
                 settings,
                 rp_zip.as_deref(),
                 Some(&server_addr),
+                &managed_shaderpacks,
             )?;
         }
         LauncherKind::Official => {
@@ -261,6 +267,7 @@ pub fn sync_instance(
                 settings,
                 rp_zip.as_deref(),
                 Some(&server_addr),
+                &managed_shaderpacks,
             )?;
         }
         LauncherKind::CurseForge => {
@@ -277,6 +284,7 @@ pub fn sync_instance(
                 settings,
                 rp_zip.as_deref(),
                 Some(&server_addr),
+                &managed_shaderpacks,
             )?;
         }
     }

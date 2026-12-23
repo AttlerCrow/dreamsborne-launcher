@@ -600,11 +600,25 @@ pub(crate) fn find_in_path(binary_name: &str) -> Option<PathBuf> {
 pub fn format_dreamsborne_jvm_args(
     resource_pack_zip: Option<&Path>,
     server: Option<&str>,
+    managed_shaderpacks: &[String],
 ) -> String {
-    let mut parts = vec![
-        format!("-Ddreamsborne.launcherVersion={}", env!("CARGO_PKG_VERSION")),
-        "-Ddreams.shaderpacks.only=Dreamsborne-Default.zip".to_owned(),
-    ];
+    let mut parts = vec![format!(
+        "-Ddreamsborne.launcherVersion={}",
+        env!("CARGO_PKG_VERSION")
+    )];
+    let managed: Vec<&str> = managed_shaderpacks
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if managed.is_empty() {
+        parts.push("-Ddreams.shaderpacks.only=Dreamsborne-Default.zip".to_owned());
+    } else {
+        let joined = managed.join(",");
+        parts.push(format!("-Ddreams.shaderpacks.only={joined}"));
+        parts.push(format!("-Ddreams.shaderpacks.managed={joined}"));
+    }
     if let Some(addr) = server.map(str::trim).filter(|s| !s.is_empty()) {
         parts.push(format!("-Ddreamsborne.server={addr}"));
     }
@@ -621,6 +635,7 @@ pub fn format_dreamsborne_jvm_args(
 
 /// Ensures the Prism Launcher instance directory has up-to-date `mmc-pack.json` and `instance.cfg`,
 /// preserving existing user-owned Prism settings (playtime, custom Java path, UI layout, etc.).
+#[allow(clippy::too_many_arguments)]
 pub fn ensure_instance_files(
     instance_dir: &Path,
     display_name: &str,
@@ -629,6 +644,7 @@ pub fn ensure_instance_files(
     settings: &Settings,
     resource_pack_zip: Option<&Path>,
     server: Option<&str>,
+    managed_shaderpacks: &[String],
 ) -> Result<()> {
     let existed_before = instance_dir.join("instance.cfg").is_file();
     let mc_dir = instance_dir.join("minecraft");
@@ -641,6 +657,7 @@ pub fn ensure_instance_files(
         settings,
         resource_pack_zip,
         server,
+        managed_shaderpacks,
     )?;
     if !existed_before
         && let Some(instances_dir) = instance_dir.parent()
@@ -726,6 +743,7 @@ fn update_instance_cfg(
     settings: &Settings,
     resource_pack_zip: Option<&Path>,
     server: Option<&str>,
+    managed_shaderpacks: &[String],
 ) -> Result<()> {
     let cfg_path = instance_dir.join("instance.cfg");
     let min_mb = ((settings.memory_gb / 2).clamp(1, 2)) * 1024;
@@ -738,7 +756,7 @@ fn update_instance_cfg(
     managed.insert("OverrideMemory", "true".to_owned());
     managed.insert("MinMemAlloc", min_mb.to_string());
     managed.insert("MaxMemAlloc", max_mb.to_string());
-    let jvm_args = format_dreamsborne_jvm_args(resource_pack_zip, server);
+    let jvm_args = format_dreamsborne_jvm_args(resource_pack_zip, server, managed_shaderpacks);
     if !jvm_args.is_empty() {
         managed.insert("OverrideJavaArgs", "true".to_owned());
         managed.insert("JvmArgs", quote_qt_ini_value(&jvm_args));
@@ -844,6 +862,7 @@ mod tests {
             &settings,
             Some(&rp),
             Some("play.dreamsborne.example:25565"),
+            &[],
         )?;
 
         let mmc: serde_json::Value =
@@ -867,12 +886,17 @@ mod tests {
         ensure_instance_files(
             &inst,
             "Dreamsborne SMP",
-            "26.3",
-            "0.21.0",
+            "26.4",
+            "0.20.1",
             &settings,
             Some(&rp),
             Some("play.dreamsborne.example:25565"),
+            &[],
         )?;
+        let migrated: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(inst.join("mmc-pack.json"))?)?;
+        assert_eq!(migrated["components"][0]["version"], "26.4");
+        assert_eq!(migrated["components"][2]["version"], "0.20.1");
         let updated = fs::read_to_string(inst.join("instance.cfg"))?;
         assert!(updated.contains("MaxMemAlloc=8192"));
         assert!(updated.contains("totalTimePlayed=99999"));
@@ -975,5 +999,28 @@ mod tests {
         nudge_instances_watcher(dir.path());
         assert_eq!(fs::read_dir(dir.path())?.count(), 0);
         Ok(())
+    }
+
+    #[test]
+    fn formats_managed_shaderpacks_and_falls_back_to_default_when_empty() {
+        let legacy = format_dreamsborne_jvm_args(None, Some("127.0.0.1:25565"), &[]);
+        assert!(legacy.contains("-Ddreams.shaderpacks.only=Dreamsborne-Default.zip"));
+        assert!(!legacy.contains("-Ddreams.shaderpacks.managed="));
+
+        let managed = vec![
+            "Dreamsborne-Default.zip".to_owned(),
+            "Dreamsborne-Dawn.zip".to_owned(),
+        ];
+        let dynamic = format_dreamsborne_jvm_args(None, Some("127.0.0.1:25565"), &managed);
+        assert!(
+            dynamic.contains(
+                "-Ddreams.shaderpacks.only=Dreamsborne-Default.zip,Dreamsborne-Dawn.zip"
+            )
+        );
+        assert!(
+            dynamic.contains(
+                "-Ddreams.shaderpacks.managed=Dreamsborne-Default.zip,Dreamsborne-Dawn.zip"
+            )
+        );
     }
 }
