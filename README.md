@@ -25,7 +25,7 @@ Instead of duplicating Microsoft OAuth or touching another launcher's credential
 
 - **Zero Auth Friction & Zero Redistribution:** Your chosen launcher handles official Microsoft authentication and Mojang/Fabric downloads. This public repository contains only the updater/bridge source code—zero mod JARs, zero Mojang assets, zero telemetry.
 - **Private Pack Hosting + Modrinth:** Open-source third-party mods download directly from their official HTTPS URLs (e.g., Modrinth); Dreamsborne first-party content is served privately from Dreamsborne's own HTTPS host (never exposed in GitHub Releases).
-- **Pixel-Art Desktop GPUI Interface:** Crisp pixel-bevel buttons and 16×16 icons, optional user-supplied `banner.png`, live server ping, patch notes, RAM presets (`4–12 GB`), bilingual UI (**Español** / **English**), optional mod toggles, auto-join toggle (`-s`), one-click **Verify & Repair**, and quick `latest.log` access.
+- **Pixel-Art Desktop GPUI Interface:** Crisp pixel-bevel buttons and 16×16 icons, Play page background from the signed pack manifest or a user-supplied `banner.png`, live server ping, patch notes, RAM presets (`4–12 GB`), bilingual UI (**Español** / **English**), optional mod toggles, auto-join toggle (`-s`), one-click **Verify & Repair**, and quick `latest.log` access.
 - **Self-Updating Native Binary:** Signed multi-platform `launcher.json` self-updates via `self-replace`.
 
 ## Building from Source

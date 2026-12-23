@@ -112,6 +112,14 @@ try {
         }
     }
 
+    $backgroundEntry = $null
+    if ($specObj.PSObject.Properties['background'] -and $specObj.background) {
+        $bg = $specObj.background
+        $extUrl = if ($bg.PSObject.Properties['url']) { [string]$bg.url } else { '' }
+        $staged = Stage-Blob (Resolve-SourcePath $bg.source) $extUrl
+        $backgroundEntry = [ordered]@{ size = $staged.size; sha256 = $staged.sha256; url = $staged.url }
+    }
+
     $files = @()
     if ($specObj.PSObject.Properties['files'] -and $specObj.files) {
         foreach ($f in $specObj.files) {
@@ -142,6 +150,7 @@ try {
     elseif ($specObj.PSObject.Properties['changelog'] -and $specObj.changelog) { $manifest['changelog'] = [string]$specObj.changelog }
     if ($specObj.PSObject.Properties['server'] -and $specObj.server) { $manifest['server'] = [string]$specObj.server }
     if ($rpEntry) { $manifest['resource_pack'] = $rpEntry }
+    if ($backgroundEntry) { $manifest['background'] = $backgroundEntry }
 
     $json = $manifest | ConvertTo-Json -Depth 10 -Compress
     [IO.File]::WriteAllText($payloadPath, $json, [Text.UTF8Encoding]::new($false))

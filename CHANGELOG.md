@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Play page background delivered by the signed pack manifest (`background` in the pack spec). The launcher verifies its SHA-256, caches it, and shows it behind the whole page, so the artwork can change without a new launcher version. A local `banner.png` still takes precedence.
+
 ### Changed
 
+- Replace the Dreamsborne wordmark with the v5 lettering.
 - Default to Minecraft 26.4 and Fabric Loader 0.20.1 for new Dev and SMP instances. Signed channel manifests continue to select the installed versions.
 - Ensure `options.txt` sets `chunkSectionFadeInTime:0.0` during instance sync so new and existing players start with chunk fade-in disabled out of the box.
 - Verify all new pack files before removing obsolete mods. If a locked JAR prevents cleanup, report the failure and leave the installed revision unchanged.

@@ -31,6 +31,9 @@ const BG_PANEL: u32 = 0x292929;
 const BG_HOVER: u32 = 0x343434;
 const BG_ACTIVE_ROW: u32 = 0x313131;
 
+/// Opacity of the panels that sit over the Play page background.
+const PANEL_ALPHA: u32 = 0xe0;
+
 const PIXEL_OUTLINE: u32 = 0x101010;
 const HAIRLINE_TOP: u32 = 0x3a3a3a;
 const HAIRLINE_HOVER: u32 = 0x565656;
@@ -149,7 +152,8 @@ enum PingState {
 
 pub struct Launcher {
     root: PathBuf,
-    banner_path: Option<PathBuf>,
+    custom_banner: Option<PathBuf>,
+    background: Option<PathBuf>,
     pack: Option<Pack>,
     settings: Settings,
     detected: DetectedLaunchers,
@@ -171,10 +175,11 @@ impl Launcher {
         cx: &mut Context<Self>,
     ) -> Self {
         let detected = DetectedLaunchers::detect(&settings);
-        let banner_path = find_custom_banner(&root);
+        let custom_banner = find_custom_banner(&root);
         let mut launcher = Self {
             root,
-            banner_path,
+            custom_banner,
+            background: None,
             pack,
             settings,
             detected,
@@ -190,6 +195,7 @@ impl Launcher {
         if update::enabled() {
             launcher.check_updates(cx);
         }
+        launcher.load_background(cx);
         if Pack::updates_enabled() {
             launcher.refresh_pack(cx);
         }
@@ -282,7 +288,7 @@ impl Launcher {
 
     fn redetect_launchers(&mut self, cx: &mut Context<Self>) {
         self.detected = DetectedLaunchers::detect(&self.settings);
-        self.banner_path = find_custom_banner(&self.root);
+        self.custom_banner = find_custom_banner(&self.root);
         let count = self.detected.installed_count();
         self.session = if let Some(active) = self.active_launcher() {
             Session::Notice(match self.lang() {
@@ -446,9 +452,14 @@ impl Launcher {
                     Ok(Some(pack)) => {
                         let server_changed = view.pack.as_ref().and_then(|p| p.server.as_ref())
                             != pack.server.as_ref();
+                        let background_changed = view.pack.as_ref().map(|p| &p.background)
+                            != Some(&pack.background);
                         view.pack = Some(pack);
                         if server_changed {
                             view.refresh_ping(cx);
+                        }
+                        if background_changed {
+                            view.load_background(cx);
                         }
                     }
                     Ok(None) => {}
@@ -459,6 +470,28 @@ impl Launcher {
                     }
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Loads the pack background off the UI thread. Without it the page keeps its plain backdrop.
+    fn load_background(&mut self, cx: &mut Context<Self>) {
+        let Some(pack) = self.pack.clone() else {
+            return;
+        };
+        let root = self.root.clone();
+        let wanted = pack.background.clone();
+        let work = cx.background_spawn(async move { pack.background_file(&root) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |view, cx| {
+                if view.pack.as_ref().is_some_and(|p| p.background == wanted)
+                    && let Ok(background) = result
+                {
+                    view.background = background;
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -1683,67 +1716,44 @@ impl Launcher {
     }
 
     fn play_page(&self, cx: &mut Context<Self>) -> Div {
-        let subtitle = match &self.pack {
-            Some(p) => format!(
-                "Minecraft {} · Fabric {} · Rev. {}",
-                p.minecraft, p.fabric, p.revision
-            ),
-            None => "Minecraft 26.4 · Fabric 0.20.1".to_owned(),
-        };
-
-        let mut banner = div()
-            .relative()
+        let hero = div()
             .flex_1()
             .min_h(px(230.))
             .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .pt_4()
+            .child(
+                img("logo.png")
+                    .w(px(360.))
+                    .h(px(144.))
+                    .object_fit(ObjectFit::Contain)
+                    .flex_none(),
+            );
+
+        let mut page = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
             .overflow_hidden()
+            .flex()
+            .flex_col()
             .bg(linear_gradient(
                 180.,
                 linear_color_stop(rgb(0x1e1e1e), 0.0),
                 linear_color_stop(rgb(BG_DEEP), 1.0),
             ));
-
-        if let Some(path) = &self.banner_path {
-            banner = banner
-                .child(
-                    img(path.clone())
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Cover),
-                )
-                .child(div().absolute().inset_0().bg(linear_gradient(
-                    0.,
-                    linear_color_stop(rgba(0x131313e6), 0.0),
-                    linear_color_stop(rgba(0x13131326), 0.8),
-                )));
+        if let Some(path) = self.custom_banner.as_ref().or(self.background.as_ref()) {
+            page = page.child(
+                img(path.clone())
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            );
         }
-
-        banner = banner.child(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .child(
-                    img("logo.png")
-                        .w(px(360.))
-                        .h(px(144.))
-                        .object_fit(ObjectFit::Contain)
-                        .flex_none(),
-                )
-                .child(label(subtitle, MUTED)),
-        );
-
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(banner)
+        page.child(hero)
             .child(self.play_strip(cx))
             .child(self.lower_feed(cx))
     }
@@ -1896,13 +1906,13 @@ impl Launcher {
 
         div()
             .flex_none()
-            .bg(rgb(BG_BAR))
+            .bg(rgba((BG_BAR << 8) | PANEL_ALPHA))
             .border_t_2()
             .border_b_2()
             .border_color(rgb(PIXEL_OUTLINE))
             .flex()
             .flex_col()
-            .child(div().h(px(2.)).w_full().bg(rgb(0x323232)))
+            .child(div().h(px(2.)).w_full().bg(rgba((0x323232 << 8) | PANEL_ALPHA)))
             .child(
                 div()
                     .px_5()
@@ -1978,7 +1988,6 @@ impl Launcher {
 
         div()
             .flex_none()
-            .bg(rgb(BG_MAIN))
             .px_5()
             .py_4()
             .flex()
@@ -1991,7 +2000,7 @@ impl Launcher {
                     .min_w_0()
                     .border_1()
                     .border_color(rgb(PIXEL_OUTLINE))
-                    .bg(rgb(BG_PANEL))
+                    .bg(rgba((BG_PANEL << 8) | PANEL_ALPHA))
                     .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(HAIRLINE_HOVER)))
                     .flex()
                     .flex_col()
@@ -2033,7 +2042,7 @@ impl Launcher {
                     .min_w_0()
                     .border_1()
                     .border_color(rgb(PIXEL_OUTLINE))
-                    .bg(rgb(BG_PANEL))
+                    .bg(rgba((BG_PANEL << 8) | PANEL_ALPHA))
                     .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(HAIRLINE_HOVER)))
                     .flex()
                     .flex_col()

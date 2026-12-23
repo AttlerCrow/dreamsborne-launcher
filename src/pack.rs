@@ -29,6 +29,7 @@ const MANAGED_INDEX: &str = "managed-files.json";
 const ALLOWED_EXTRA_ROOTS: &[&str] =
     &["config", "shaderpacks", "resourcepacks", "dreamsborne-pack"];
 const ALLOWED_RP_ROOTS: &[&str] = &["dreamsborne-pack", "resourcepacks"];
+const MAX_BACKGROUND: u64 = 16 * 1024 * 1024;
 static REFRESH: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -45,6 +46,8 @@ pub struct Pack {
     pub server: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource_pack: Option<ResourcePackFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Background>,
     #[serde(default)]
     pub mods: Vec<ModEntry>,
     #[serde(default)]
@@ -85,6 +88,14 @@ pub struct ResourcePackFile {
 
 fn default_rp_target() -> String {
     "dreamsborne-pack/server-pack.zip".to_owned()
+}
+
+/// Play page artwork. It comes from the CDN because this repository cannot ship third-party art.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Background {
+    pub size: u64,
+    pub sha256: String,
+    pub url: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -226,6 +237,28 @@ impl Pack {
         packs
     }
 
+    /// Returns the verified background from the cache, downloading it first when it is missing.
+    pub fn background_file(&self, root: &Path) -> Result<Option<PathBuf>> {
+        let Some(background) = &self.background else {
+            return Ok(None);
+        };
+        let cache = root.join("cache");
+        fs::create_dir_all(&cache)?;
+        let origin = manifest_url()?;
+        let token = manifest_token();
+        cached_blob(
+            &https(),
+            &cache,
+            &background.url,
+            background.size,
+            &background.sha256,
+            None,
+            origin.as_ref().zip(token.as_deref()),
+            false,
+        )
+        .map(Some)
+    }
+
     pub fn needs_update(&self, root: &Path) -> bool {
         let installed = fs::read_to_string(root.join("installed-pack"))
             .ok()
@@ -304,6 +337,14 @@ impl Pack {
                 "Resource Pack inválido en el manifiesto"
             );
             https_url(&rp.url)?;
+        }
+        if let Some(background) = &self.background {
+            ensure!(
+                (1..=MAX_BACKGROUND).contains(&background.size)
+                    && is_hex_digest(&background.sha256, 64),
+                "Fondo inválido en el manifiesto"
+            );
+            https_url(&background.url)?;
         }
         ensure!(
             self.files.len() <= 500,
@@ -555,6 +596,35 @@ fn sync_blob(
     if !force_repair && file_matches(target, size, sha256)? {
         return Ok(());
     }
+    let cached = cached_blob(
+        agent,
+        cache,
+        raw_url,
+        size,
+        sha256,
+        sha1,
+        bearer,
+        force_repair,
+    )?;
+    let target_parent = target
+        .parent()
+        .context("El archivo destino no tiene carpeta padre")?;
+    checked_file_hashes(File::open(&cached)?, target_parent, size, sha256, sha1)?
+        .persist(target)?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cached_blob(
+    agent: &ureq::Agent,
+    cache: &Path,
+    raw_url: &str,
+    size: u64,
+    sha256: &str,
+    sha1: Option<&str>,
+    bearer: Option<(&Url, &str)>,
+    force_repair: bool,
+) -> Result<PathBuf> {
     let cached = cache.join(sha256);
     if force_repair || !file_matches(&cached, size, sha256)? {
         let url = https_url(raw_url)?;
@@ -568,12 +638,7 @@ fn sync_blob(
         )?
         .persist(&cached)?;
     }
-    let target_parent = target
-        .parent()
-        .context("El archivo destino no tiene carpeta padre")?;
-    checked_file_hashes(File::open(&cached)?, target_parent, size, sha256, sha1)?
-        .persist(target)?;
-    Ok(())
+    Ok(cached)
 }
 
 fn file_matches(path: &Path, size: u64, sha256: &str) -> Result<bool> {
@@ -635,6 +700,7 @@ mod tests {
                 sha1: "b".repeat(40),
                 url: "https://cdn.dreamsborne.example/blobs/rp.zip".into(),
             }),
+            background: None,
             mods: vec![
                 ModEntry {
                     name: "dreams-core-0.2.0.jar".into(),
@@ -953,6 +1019,41 @@ mod tests {
             fs::read_to_string(&options_path)?,
             "version:4671\nrenderDistance:12\nchunkSectionFadeInTime:0.0\n"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn background_is_verified_and_served_from_cache() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut pack = sample_pack();
+        assert_eq!(pack.background_file(root.path())?, None);
+
+        let art = b"artwork";
+        let sha256 = format!("{:x}", Sha256::digest(art));
+        pack.background = Some(Background {
+            size: art.len() as u64,
+            sha256: sha256.clone(),
+            url: "https://cdn.dreamsborne.example/blobs/background".into(),
+        });
+        pack.validate()?;
+        fs::create_dir(root.path().join("cache"))?;
+        let cached = root.path().join("cache").join(&sha256);
+        fs::write(&cached, art)?;
+        assert_eq!(pack.background_file(root.path())?, Some(cached));
+
+        for (size, hash, url) in [
+            (0, sha256.as_str(), "https://cdn.dreamsborne.example/a"),
+            (MAX_BACKGROUND + 1, sha256.as_str(), "https://cdn.dreamsborne.example/a"),
+            (1, "../escape", "https://cdn.dreamsborne.example/a"),
+            (1, sha256.as_str(), "http://cdn.dreamsborne.example/a"),
+        ] {
+            pack.background = Some(Background {
+                size,
+                sha256: hash.into(),
+                url: url.into(),
+            });
+            assert!(pack.validate().is_err());
+        }
         Ok(())
     }
 
