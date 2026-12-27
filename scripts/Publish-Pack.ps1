@@ -13,7 +13,8 @@ param(
     [ValidateSet('release', 'dev')] [string] $Channel = 'release',
     [string] $OutDir,
     [string] $Changelog = '',
-    [switch] $BuildManualZip
+    [switch] $BuildManualZip,
+    [switch] $SkipManualZipHook
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -195,6 +196,14 @@ try {
 
     Write-Host "Signed pack manifest ($Channel) ready: $packOut"
     Write-Host "Content-addressed blobs folder (shared across dev/release): $blobsDir"
+
+    $manualZipHook = Join-Path $OutDir 'Build-ManualZip.ps1'
+    if (-not $SkipManualZipHook -and (Test-Path -LiteralPath $manualZipHook -PathType Leaf)) {
+        & $manualZipHook -Channel $Channel
+        if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+            throw "Manual ZIP hook failed with exit code $LASTEXITCODE."
+        }
+    }
 } finally {
     Remove-Item -LiteralPath $temp.FullName -Recurse -Force -ErrorAction SilentlyContinue
 }
