@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+
 ### Added
 
 - Optional shader preset strip at the bottom of the Play page (**Vanilla**, **Low · Default** without shadows, and **High · Wild** with shadows). New instances default to shaders disabled (`Vanilla`), while existing custom shader configurations are detected and left untouched unless explicitly changed.
@@ -19,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Let players in while the update server does not respond, using the last verified launcher and modpack already installed. A newer launcher or pack that was already announced stays mandatory, and an invalid signature still blocks playing.
 - Give up after 20 seconds when a server accepts the connection and never answers.
 - Default to Minecraft 26.4 and Fabric Loader 0.20.1 for new Dev and SMP instances. Signed channel manifests continue to select the installed versions.
-- Ensure `options.txt` sets `chunkSectionFadeInTime:0.0` during instance sync so new and existing players start with chunk fade-in disabled out of the box.
+- Ensure `options.txt` sets `chunkSectionFadeInTime:0.0` (and `guiScale:2` on brand-new instances) during instance sync without altering existing players' GUI scale.
 - Verify all new pack files before removing obsolete mods. If a locked JAR prevents cleanup, report the failure and leave the installed revision unchanged.
 
 ## [0.2.3] - 2026-12-07
@@ -85,7 +87,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PowerShell 5.1 & 7+ compatibility in `scripts/New-Release.ps1` and `scripts/Publish-Pack.ps1`.
 - Default local development server port aligned to standard `127.0.0.1:25565`.
 
-[Unreleased]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.2.3...v0.3.0
 [0.2.3]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.2.0...v0.2.1
