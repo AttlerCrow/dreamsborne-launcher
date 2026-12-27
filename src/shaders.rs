@@ -140,6 +140,11 @@ pub fn apply_preset(minecraft_dir: &Path, preset: ShaderPreset) -> Result<()> {
         ShaderPreset::Low => {
             config.insert("modEnabled".to_owned(), Value::Bool(true));
             config.insert("sunShadowsEnabled".to_owned(), Value::Bool(false));
+            config.insert("localSunShaftStrength".to_owned(), json!(0.0));
+            config.insert("sunShaftsV2Enabled".to_owned(), Value::Bool(false));
+            if let Some(fantasy) = config.get_mut("fantasy").and_then(Value::as_object_mut) {
+                fantasy.insert("dungeonsEdgesEnabled".to_owned(), Value::Bool(false));
+            }
             write_json_atomic(&config_path, &Value::Object(config))
                 .context("No se pudo guardar config/dreams-shader.json")?;
             write_json_atomic(
@@ -147,7 +152,7 @@ pub fn apply_preset(minecraft_dir: &Path, preset: ShaderPreset) -> Result<()> {
                 &json!({ "pack": PACK_DEFAULT }),
             )
             .context("No se pudo guardar config/dreams-shaderpacks/selection.json")?;
-            update_existing_profile_shadows(minecraft_dir, PACK_DEFAULT, false)?;
+            update_existing_default_low_profile(minecraft_dir)?;
         }
         ShaderPreset::High => {
             config.insert("modEnabled".to_owned(), Value::Bool(true));
@@ -188,6 +193,44 @@ fn read_profile_shadows(minecraft_dir: &Path, pack_id: &str) -> Option<bool> {
                 .and_then(|vis| vis.get("sunShadowsEnabled"))
                 .and_then(Value::as_bool)
         })
+}
+
+fn update_existing_default_low_profile(minecraft_dir: &Path) -> Result<()> {
+    let path = pack_profile_path(minecraft_dir, PACK_DEFAULT);
+    let Some(mut root) = read_json_object(&path)? else {
+        return Ok(());
+    };
+    let Some(selected) = root
+        .get("selectedProfile")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    else {
+        return Ok(());
+    };
+    let Some(profile) = root
+        .get_mut("profiles")
+        .and_then(Value::as_object_mut)
+        .and_then(|profiles| profiles.get_mut(&selected))
+        .and_then(Value::as_object_mut)
+    else {
+        return Ok(());
+    };
+    if let Some(visual) = profile.get_mut("visual").and_then(Value::as_object_mut) {
+        visual.insert("sunShadowsEnabled".to_owned(), Value::Bool(false));
+        visual.insert("localSunShaftStrength".to_owned(), json!(0.0));
+        visual.insert("sunShaftsV2Enabled".to_owned(), Value::Bool(false));
+        if let Some(fantasy) = visual.get_mut("fantasy").and_then(Value::as_object_mut) {
+            fantasy.insert("dungeonsEdgesEnabled".to_owned(), Value::Bool(false));
+        }
+    }
+    if let Some(options) = profile.get_mut("options").and_then(Value::as_object_mut) {
+        options.insert("shadows".to_owned(), Value::Bool(false));
+        options.insert("dungeonsEdges".to_owned(), Value::Bool(false));
+        options.insert("sunShafts".to_owned(), json!(0.0));
+        options.insert("solarRays".to_owned(), Value::Bool(false));
+    }
+    write_json_atomic(&path, &Value::Object(root))
+        .with_context(|| format!("No se pudo actualizar {}", path.display()))
 }
 
 fn update_existing_profile_shadows(
