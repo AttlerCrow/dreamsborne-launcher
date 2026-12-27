@@ -9,11 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Optional shader preset strip at the bottom of the Play page (**Vanilla**, **Low · Default** without shadows, and **High · Wild** with shadows). New instances default to shaders disabled (`Vanilla`), while existing custom shader configurations are detected and left untouched unless explicitly changed.
 - Play page background delivered by the signed pack manifest (`background` in the pack spec). The launcher verifies its SHA-256, caches it, and shows it behind the whole page, so the artwork can change without a new launcher version. A local `banner.png` still takes precedence.
 
 ### Changed
 
 - Replace the Dreamsborne wordmark with the v5 lettering.
+- Reorganize the interface around one menu in the sidebar, with the server status on top. The Play button and what the launcher is doing stay in the same bottom bar on every page, optional mods move from Settings to the new Mods page, and no page cuts off its controls at the minimum window size.
+- Let players in while the update server does not respond, using the last verified launcher and modpack already installed. A newer launcher or pack that was already announced stays mandatory, and an invalid signature still blocks playing.
+- Give up after 20 seconds when a server accepts the connection and never answers.
 - Default to Minecraft 26.4 and Fabric Loader 0.20.1 for new Dev and SMP instances. Signed channel manifests continue to select the installed versions.
 - Ensure `options.txt` sets `chunkSectionFadeInTime:0.0` during instance sync so new and existing players start with chunk fade-in disabled out of the box.
 - Verify all new pack files before removing obsolete mods. If a locked JAR prevents cleanup, report the failure and leave the installed revision unchanged.

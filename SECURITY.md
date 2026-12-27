@@ -9,7 +9,7 @@
 ## Supply-Chain & Update Integrity
 
 - **Signed Commits & Tags:** Official maintainer commits and release tags (`vX.Y.Z`) are cryptographically signed with SSH Ed25519 (`gpg.format = ssh`, fingerprint `SHA256:eRO/HCMbQjKAw7ydgJFy9qUSUvk+HiEJxt7Qeu7zetU`).
-- **Signed Manifests:** Both launcher self-updates (`launcher.json`) and modpack manifests (`pack.json`) are wrapped in base64 envelopes signed with an offline **Ed25519** private key. The public verifying key is embedded at compile time.
+- **Signed Manifests:** Both launcher self-updates (`launcher.json`) and modpack manifests (`pack.json`) are wrapped in base64 envelopes signed with an offline **Ed25519** private key. The public verifying key is embedded at compile time. If the server does not respond, the launcher only plays with the last manifest it already verified and installed; an invalid signature always blocks playing.
 - **Strict Hash Verification:** Every downloaded binary, mod JAR, shaderpack, config file, and resource pack is streamed through SHA-256 (and SHA-1 for resource packs) verification and exact byte-length checks before atomic persistence.
 - **Immutable Versioned Artifacts:** Every GitHub Release and CDN mirror publishes versioned filenames (`Dreamsborne-Launcher-<version>-<platform>-<arch>`) alongside `SHA256SUMS.txt` so cached binaries never collide across releases.
 - **Origin-Scoped Credentials:** If a private pack manifest uses a bearer token, that header is only attached to requests matching the exact scheme, host, and port of the manifest origin—never forwarded to third-party download URLs (such as Modrinth).

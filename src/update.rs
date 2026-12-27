@@ -1,6 +1,6 @@
-use std::{path::Path, process::Command};
+use std::{fs, io::Write, path::Path, process::Command};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Error, Result, anyhow, ensure};
 use ed25519_dalek::VerifyingKey;
 use semver::Version;
 use serde::Deserialize;
@@ -18,6 +18,7 @@ use crate::files::release_endpoint;
 const MANIFEST_URL: Option<&str> = option_env!("DREAMSBORNE_UPDATE_URL");
 #[cfg(feature = "dev")]
 const DEV_MANIFEST_URL: Option<&str> = option_env!("DREAMSBORNE_DEV_UPDATE_URL");
+const CACHE: &str = "launcher.json";
 const MAX_EXE: u64 = 256 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -94,11 +95,20 @@ pub fn check(root: &Path) -> Result<Option<ReadyUpdate>> {
         .context("Falta la URL de actualizaciones del launcher")?;
     let public_key = release_key()?;
     let client = https();
-    let body = download_manifest(&client, &manifest_url, None)?;
     let current = Version::parse(env!("CARGO_PKG_VERSION"))?;
-    let Some((version, artifact, url)) =
-        verified_offer(&body, &public_key, &current, std::env::consts::OS, std::env::consts::ARCH)?
-    else {
+    let body = download_manifest(&client, &manifest_url, None)
+        .map_err(|error| unless_update_is_known(root, &public_key, &current, error))?;
+    let offer = verified_offer(
+        &body,
+        &public_key,
+        &current,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )?;
+    let mut cache = NamedTempFile::new_in(root)?;
+    cache.write_all(&body)?;
+    cache.persist(root.join(CACHE))?;
+    let Some((version, artifact, url)) = offer else {
         return Ok(None);
     };
 
@@ -108,6 +118,35 @@ pub fn check(root: &Path) -> Result<Option<ReadyUpdate>> {
         version,
         executable,
     }))
+}
+
+/// An outage lets the player in with this launcher, but not when the last manifest the server
+/// signed already required a newer one: that error stops being `Unreachable`.
+fn unless_update_is_known(
+    root: &Path,
+    key: &VerifyingKey,
+    current: &Version,
+    error: Error,
+) -> Error {
+    let known = fs::read(root.join(CACHE)).ok().and_then(|body| {
+        verified_offer(
+            &body,
+            key,
+            current,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+        )
+        .ok()
+        .flatten()
+    });
+    match known {
+        Some((version, ..)) => {
+            anyhow!(
+                "Falta instalar la versión {version} del launcher, que es obligatoria: {error:#}"
+            )
+        }
+        None => error,
+    }
 }
 
 fn verified_offer(
@@ -158,6 +197,52 @@ mod tests {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use ed25519_dalek::{Signer, SigningKey};
     use serde_json::json;
+
+    #[test]
+    fn an_outage_never_skips_a_known_update() -> Result<()> {
+        use crate::files::Unreachable;
+
+        let key = SigningKey::from_bytes(&[42; 32]);
+        let pk = key.verifying_key();
+        let root = tempfile::tempdir()?;
+        let outage = || anyhow!("connection refused").context(Unreachable);
+        let blocked = |current: &Version| {
+            !unless_update_is_known(root.path(), &pk, current, outage()).is::<Unreachable>()
+        };
+        assert!(
+            !blocked(&Version::new(1, 0, 0)),
+            "no manifest was ever seen"
+        );
+
+        let payload = serde_json::to_vec(&json!({
+            "kind": "dreamsborne-launcher",
+            "version": "1.2.3",
+            "artifacts": [{
+                "platform": std::env::consts::OS,
+                "arch": std::env::consts::ARCH,
+                "url": "https://example.invalid/launcher",
+                "size": 1024,
+                "sha256": "a".repeat(64)
+            }]
+        }))?;
+        let store = |signature: [u8; 64]| -> Result<()> {
+            let body = serde_json::to_vec(&json!({
+                "payload": STANDARD.encode(&payload),
+                "signature": STANDARD.encode(signature)
+            }))?;
+            Ok(fs::write(root.path().join(CACHE), body)?)
+        };
+        store(key.sign(&payload).to_bytes())?;
+        assert!(blocked(&Version::new(1, 2, 2)));
+        assert!(!blocked(&Version::new(1, 2, 3)));
+
+        store([0; 64])?;
+        assert!(
+            !blocked(&Version::new(1, 2, 2)),
+            "a forged cache is ignored"
+        );
+        Ok(())
+    }
 
     #[test]
     fn only_offers_new_authentic_releases_for_matching_platform() -> Result<()> {

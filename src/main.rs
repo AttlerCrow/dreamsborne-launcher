@@ -7,6 +7,7 @@ mod game;
 mod pack;
 mod prism;
 mod settings;
+mod shaders;
 mod status;
 mod ui;
 mod update;

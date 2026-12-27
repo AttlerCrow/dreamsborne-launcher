@@ -1,4 +1,5 @@
 use std::{
+    fmt,
     fs::File,
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
@@ -27,10 +28,22 @@ pub fn https_url(raw: &str) -> Result<Url> {
     Ok(url)
 }
 
+/// Marks an error where the server gave no manifest at all. A manifest that arrives and fails
+/// verification never carries it, so callers can tell an outage from tampering.
+#[derive(Debug)]
+pub struct Unreachable;
+
+impl fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("El servidor de actualizaciones no responde")
+    }
+}
+
 pub fn https() -> ureq::Agent {
     ureq::Agent::config_builder()
         .https_only(true)
         .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_recv_response(Some(Duration::from_secs(20)))
         .timeout_recv_body(Some(Duration::from_secs(300)))
         .build()
         .into()
@@ -174,11 +187,12 @@ pub fn download_manifest(
     let mut body = Vec::new();
     const MAX: u64 = 256 * 1024;
     let bearer_origin = bearer.map(|token| (url, token));
-    get_response(client, url, bearer_origin)?
-        .into_body()
-        .into_reader()
-        .take(MAX + 1)
-        .read_to_end(&mut body)?;
+    get_response(client, url, bearer_origin)
+        .and_then(|response| {
+            let reader = response.into_body().into_reader();
+            Ok(reader.take(MAX + 1).read_to_end(&mut body)?)
+        })
+        .context(Unreachable)?;
     ensure!(body.len() as u64 <= MAX, "Manifiesto demasiado grande");
     Ok(body)
 }
@@ -240,6 +254,21 @@ pub fn release_endpoint(override_url: Option<&str>, path: &str) -> Result<Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_absent_manifest_counts_as_unreachable() -> Result<()> {
+        let url = https_url("https://127.0.0.1:1/pack.json")?;
+        let error = download_manifest(&https(), &url, None)
+            .context("outer context")
+            .expect_err("nothing listens on port 1");
+        assert!(error.is::<Unreachable>());
+
+        let key = VerifyingKey::from_bytes(&[0; 32])?;
+        let error = verify_manifest::<serde_json::Value>(b"<html></html>", &key)
+            .expect_err("not a manifest");
+        assert!(!error.is::<Unreachable>());
+        Ok(())
+    }
 
     #[test]
     fn rejects_unsafe_relative_paths() {

@@ -170,6 +170,15 @@ impl Pack {
         Ok(None)
     }
 
+    /// The pack to play with during an outage: the last verified one, and only when it is already
+    /// installed, so a known update is never skipped.
+    pub fn installed(root: &Path) -> Option<Self> {
+        Self::cached(root)
+            .ok()
+            .flatten()
+            .filter(|pack| !pack.needs_update(root))
+    }
+
     pub fn refresh(root: &Path) -> Result<Option<Self>> {
         let _refresh = REFRESH
             .lock()
@@ -529,8 +538,9 @@ pub fn write_client_state(
     Ok(())
 }
 
-/// Ensures `<minecraft_dir>/options.txt` sets `chunkSectionFadeInTime:0.0` so freshly created
-/// and synced instances start with vanilla chunk fade-in disabled out of the box.
+/// Ensures `<minecraft_dir>/options.txt` sets `chunkSectionFadeInTime:0.0` (and `guiScale:2` on
+/// brand-new instances where `options.txt` does not exist yet) without altering an existing
+/// player's GUI scale.
 pub fn ensure_default_minecraft_options(minecraft_dir: &Path) -> Result<()> {
     fs::create_dir_all(minecraft_dir)?;
     let path = minecraft_dir.join("options.txt");
@@ -541,7 +551,7 @@ pub fn ensure_default_minecraft_options(minecraft_dir: &Path) -> Result<()> {
     };
 
     let updated = match existing.as_deref() {
-        None => "chunkSectionFadeInTime:0.0\n".to_owned(),
+        None => "chunkSectionFadeInTime:0.0\nguiScale:2\n".to_owned(),
         Some(content) => {
             let line_ending = if content.contains("\r\n") { "\r\n" } else { "\n" };
             let mut found = false;
@@ -990,9 +1000,12 @@ mod tests {
         let mc_dir = dir.path().join("minecraft");
         let options_path = mc_dir.join("options.txt");
 
-        // Fresh instance: creates options.txt with chunkSectionFadeInTime:0.0.
+        // Fresh instance: creates options.txt with chunkSectionFadeInTime:0.0 and guiScale:2.
         ensure_default_minecraft_options(&mc_dir)?;
-        assert_eq!(fs::read_to_string(&options_path)?, "chunkSectionFadeInTime:0.0\n");
+        assert_eq!(
+            fs::read_to_string(&options_path)?,
+            "chunkSectionFadeInTime:0.0\nguiScale:2\n"
+        );
 
         // Existing options.txt with vanilla 0.75: updates in place and preserves other settings.
         fs::write(
@@ -1019,6 +1032,34 @@ mod tests {
             fs::read_to_string(&options_path)?,
             "version:4671\nrenderDistance:12\nchunkSectionFadeInTime:0.0\n"
         );
+        Ok(())
+    }
+
+    #[cfg(any(debug_assertions, feature = "dev"))]
+    #[test]
+    fn only_a_fully_installed_pack_is_playable_during_an_outage() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        assert!(Pack::installed(root.path()).is_none());
+
+        let pack = sample_pack();
+        fs::write(
+            root.path().join("dev-pack.json"),
+            serde_json::to_vec(&pack)?,
+        )?;
+        assert!(Pack::installed(root.path()).is_none(), "never installed");
+        fs::write(
+            root.path().join("installed-pack"),
+            (pack.revision - 1).to_string(),
+        )?;
+        assert!(
+            Pack::installed(root.path()).is_none(),
+            "known update pending"
+        );
+        fs::write(
+            root.path().join("installed-pack"),
+            pack.revision.to_string(),
+        )?;
+        assert_eq!(Pack::installed(root.path()), Some(pack));
         Ok(())
     }
 

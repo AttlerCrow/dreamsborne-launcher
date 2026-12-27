@@ -532,6 +532,7 @@ pub fn uninstall_everything(
     }
     for file in [
         "pack.json",
+        "launcher.json",
         "dev-pack.json",
         "installed-pack",
         "managed-files.json",

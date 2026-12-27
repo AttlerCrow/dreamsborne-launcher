@@ -10,14 +10,24 @@ use anyhow::{Context, Result, bail, ensure};
 use crate::{
     bridge::DetectedLaunchers,
     channel,
+    files::Unreachable,
     pack::Pack,
     prism::{self, PRISM_DOWNLOAD_URL},
     settings::{LauncherKind, Settings},
+    shaders::ShaderPreset,
 };
 
 #[derive(Clone)]
 pub enum Progress {
     Working(String, Option<f32>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SyncMode {
+    /// Falls back to the installed pack when the server does not answer.
+    Play,
+    Update,
+    Repair,
 }
 
 #[derive(Clone, Debug)]
@@ -114,6 +124,15 @@ pub fn instance_folder(
     detected.instance_dir(kind, root, &settings.prism_instance)
 }
 
+pub fn minecraft_dir(
+    root: &Path,
+    settings: &Settings,
+    detected: &DetectedLaunchers,
+) -> Option<PathBuf> {
+    let kind = detected.active_kind(settings.preferred_launcher)?;
+    detected.minecraft_dir(kind, root, &settings.prism_instance)
+}
+
 pub fn game_lock_path(
     root: &Path,
     settings: &Settings,
@@ -155,7 +174,8 @@ pub fn is_game_running(root: &Path, settings: &Settings, detected: &DetectedLaun
 pub fn sync_instance(
     root: &Path,
     settings: &Settings,
-    force_repair: bool,
+    mode: SyncMode,
+    shader_preset: Option<ShaderPreset>,
     report: Report,
 ) -> Result<(DetectedLaunchers, LauncherKind, Option<Pack>)> {
     let detected = DetectedLaunchers::detect(settings);
@@ -173,10 +193,16 @@ pub fn sync_instance(
         "Consultando actualizaciones del pack…".into(),
         None,
     ));
-    // When a signed pack manifest URL is configured, never fall back silently to stale cached
-    // mods/RP: require a verified refresh so outdated clients cannot launch into the game.
+    // Require a verified refresh so outdated clients cannot launch into the game. Only an outage
+    // lets the player in, and only with a pack that is already verified and installed.
     let pack = if Pack::updates_enabled() {
-        Pack::refresh(root).context(
+        let refreshed = match Pack::refresh(root) {
+            Err(error) if mode == SyncMode::Play && error.is::<Unreachable>() => {
+                Pack::installed(root).map(Some).ok_or(error)
+            }
+            result => result,
+        };
+        refreshed.context(
             "No se pudo verificar la última versión de los mods/pack. Revisa tu conexión e intenta de nuevo",
         )?
     } else {
@@ -188,7 +214,7 @@ pub fn sync_instance(
             root,
             &minecraft_dir,
             settings,
-            force_repair,
+            mode == SyncMode::Repair,
             |index, total, name| {
                 let fraction = (total > 0).then(|| index as f32 / total as f32);
                 report(Progress::Working(
@@ -222,6 +248,11 @@ pub fn sync_instance(
         pack_sha1,
     )?;
     crate::pack::ensure_default_minecraft_options(&minecraft_dir)?;
+    if let Some(preset) = shader_preset {
+        crate::shaders::apply_preset(&minecraft_dir, preset)?;
+    } else {
+        crate::shaders::ensure_default_disabled(&minecraft_dir)?;
+    }
 
     let server_addr = effective_server(pack.as_ref());
     validate_server_addr(&server_addr)?;
@@ -297,6 +328,7 @@ pub fn sync_instance(
 pub fn play_via_bridge(
     root: &Path,
     settings: &Settings,
+    shader_preset: Option<ShaderPreset>,
     report: Report,
 ) -> Result<(DetectedLaunchers, LaunchOutcome, Option<Pack>)> {
     let pre_detected = DetectedLaunchers::detect(settings);
@@ -305,8 +337,11 @@ pub fn play_via_bridge(
         .as_ref()
         .is_some_and(|p| p.instance_exists(&settings.prism_instance));
 
-    let (detected, kind, pack) = sync_instance(root, settings, false, report.clone())?;
-    let server = settings.auto_connect.then(|| effective_server(pack.as_ref()));
+    let (detected, kind, pack) =
+        sync_instance(root, settings, SyncMode::Play, shader_preset, report.clone())?;
+    let server = settings
+        .auto_connect
+        .then(|| effective_server(pack.as_ref()));
     if let Some(addr) = &server {
         validate_server_addr(addr)?;
     }
@@ -365,6 +400,55 @@ fn validate_server_addr(addr: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Syncs a disposable instance into a disposable Prism folder.
+    #[test]
+    #[ignore = "requires DREAMSBORNE_PACK_MANIFEST_URL=https://127.0.0.1:1/pack.json"]
+    fn an_outage_lets_an_installed_pack_play_but_not_update() -> Result<()> {
+        use sha2::{Digest, Sha256};
+
+        assert!(Pack::updates_enabled());
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("launcher");
+        let prism = dir.path().join("prism");
+        fs::create_dir_all(root.join("cache"))?;
+        fs::create_dir_all(prism.join("instances"))?;
+        let exe = prism.join("prismlauncher.exe");
+        fs::write(&exe, b"")?;
+        let settings = Settings {
+            preferred_launcher: Some(LauncherKind::Prism),
+            prism_exe: Some(exe.display().to_string()),
+            prism_data_dir: Some(prism.display().to_string()),
+            ..Settings::default()
+        };
+
+        let jar = b"client";
+        let sha256 = format!("{:x}", Sha256::digest(jar));
+        fs::write(root.join("cache").join(&sha256), jar)?;
+        let pack = serde_json::json!({
+            "kind": "dreamsborne-pack", "revision": 5, "minecraft": "26.4", "fabric": "0.20.1",
+            "mods": [{
+                "name": "dreams-core.jar", "size": jar.len(), "sha256": sha256,
+                "url": "https://127.0.0.1:1/dreams-core.jar"
+            }]
+        });
+        fs::write(root.join("dev-pack.json"), pack.to_string())?;
+        let sync = |mode| sync_instance(&root, &settings, mode, None, Arc::new(|_| {}));
+
+        fs::write(root.join("installed-pack"), "4")?;
+        assert!(sync(SyncMode::Play).is_err(), "a known update is pending");
+        fs::write(root.join("installed-pack"), "5")?;
+        assert!(sync(SyncMode::Update).is_err());
+        let (_, kind, played) = sync(SyncMode::Play)?;
+        assert_eq!(kind, LauncherKind::Prism);
+        assert_eq!(played.map(|pack| pack.revision), Some(5));
+        let mods = prism
+            .join("instances")
+            .join(&settings.prism_instance)
+            .join("minecraft/mods");
+        assert_eq!(fs::read(mods.join("dreams-core.jar"))?, jar);
+        Ok(())
+    }
 
     #[test]
     fn detects_held_game_lock_and_clears_on_release() -> Result<()> {

@@ -15,10 +15,12 @@ use gpui::{
 
 use crate::{
     bridge::{self, DetectedLaunchers},
-    game::{self, LaunchOutcome, Progress},
-    pack::Pack,
+    files::Unreachable,
+    game::{self, LaunchOutcome, Progress, SyncMode},
+    pack::{ModEntry, Pack},
     prism::PRISM_DOWNLOAD_URL,
     settings::{Language, LauncherKind, RAM_PRESETS_GB, Settings},
+    shaders::{self, ShaderPreset, ShaderState},
     status::{self, ServerStatus},
     update::{self, ReadyUpdate},
 };
@@ -82,6 +84,8 @@ impl AssetSource for Icons {
             "icons/curseforge.png" => Some(include_bytes!("../assets/icons/curseforge.png")),
             "icons/smp.png" => Some(include_bytes!("../assets/icons/smp.png")),
             "icons/rpg.png" => Some(include_bytes!("../assets/icons/rpg.png")),
+            "icons/play.png" => Some(include_bytes!("../assets/icons/play.png")),
+            "icons/mods.png" => Some(include_bytes!("../assets/icons/mods.png")),
             "icons/news.png" => Some(include_bytes!("../assets/icons/news.png")),
             "icons/settings.png" => Some(include_bytes!("../assets/icons/settings.png")),
             "icons/folder.png" => Some(include_bytes!("../assets/icons/folder.png")),
@@ -100,6 +104,8 @@ impl AssetSource for Icons {
             "icons/curseforge.png".into(),
             "icons/smp.png".into(),
             "icons/rpg.png".into(),
+            "icons/play.png".into(),
+            "icons/mods.png".into(),
             "icons/news.png".into(),
             "icons/settings.png".into(),
             "icons/folder.png".into(),
@@ -112,7 +118,7 @@ impl AssetSource for Icons {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Play,
-    Installation,
+    Mods,
     News,
     Settings,
 }
@@ -141,6 +147,8 @@ enum Updates {
     Current,
     Ready(ReadyUpdate),
     Applying,
+    /// The server did not answer and no newer version is known: playing stays allowed.
+    Unreachable(String),
     Failed(String),
 }
 
@@ -163,7 +171,10 @@ pub struct Launcher {
     updates: Updates,
     ping: PingState,
     refreshing_pack: bool,
+    pack_unreachable: Option<String>,
     confirm_uninstall: bool,
+    shader_state: ShaderState,
+    pending_shader_preset: Option<ShaderPreset>,
 }
 
 impl Launcher {
@@ -176,6 +187,9 @@ impl Launcher {
     ) -> Self {
         let detected = DetectedLaunchers::detect(&settings);
         let custom_banner = find_custom_banner(&root);
+        let shader_state = game::minecraft_dir(&root, &settings, &detected)
+            .map(|dir| shaders::read_state(&dir))
+            .unwrap_or(ShaderState::Preset(ShaderPreset::Vanilla));
         let mut launcher = Self {
             root,
             custom_banner,
@@ -189,7 +203,10 @@ impl Launcher {
             updates: Updates::Off,
             ping: PingState::Checking,
             refreshing_pack: false,
+            pack_unreachable: None,
             confirm_uninstall: false,
+            shader_state,
+            pending_shader_preset: None,
         };
 
         if update::enabled() {
@@ -227,6 +244,7 @@ impl Launcher {
                         Session::Working(..) => false,
                         Session::Running if !running => {
                             view.session = Session::Idle;
+                            view.refresh_shader_state();
                             true
                         }
                         Session::Launching(_) if running => {
@@ -286,9 +304,74 @@ impl Launcher {
         }
     }
 
+    fn refresh_shader_state(&mut self) {
+        if let Some(pending) = self.pending_shader_preset {
+            self.shader_state = ShaderState::Preset(pending);
+            return;
+        }
+        self.shader_state = game::minecraft_dir(&self.root, &self.settings, &self.detected)
+            .map(|dir| shaders::read_state(&dir))
+            .unwrap_or(ShaderState::Preset(ShaderPreset::Vanilla));
+    }
+
+    fn select_shader_preset(&mut self, preset: ShaderPreset, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        let existing_mc = game::minecraft_dir(&self.root, &self.settings, &self.detected)
+            .filter(|dir| dir.is_dir());
+        let preset_name = self.shader_preset_summary(preset);
+        if let Some(mc_dir) = existing_mc {
+            match shaders::apply_preset(&mc_dir, preset) {
+                Ok(()) => {
+                    self.pending_shader_preset = None;
+                    self.shader_state = shaders::read_state(&mc_dir);
+                    self.session = Session::Notice(match self.lang() {
+                        Language::Es => format!("Shaders: {preset_name}"),
+                        Language::En => format!("Shaders: {preset_name}"),
+                    });
+                }
+                Err(error) => {
+                    self.session = Session::Failed(format!("{error:#}"));
+                }
+            }
+        } else {
+            self.pending_shader_preset = Some(preset);
+            self.shader_state = ShaderState::Preset(preset);
+            self.session = Session::Notice(match self.lang() {
+                Language::Es => format!("Shaders: {preset_name} · se aplicará al iniciar"),
+                Language::En => format!("Shaders: {preset_name} · will apply on launch"),
+            });
+        }
+        cx.notify();
+    }
+
+    fn shader_preset_label(&self, preset: ShaderPreset) -> &'static str {
+        match preset {
+            ShaderPreset::Vanilla => "Vanilla",
+            ShaderPreset::Low => self.t("Bajo · Default", "Low · Default"),
+            ShaderPreset::High => self.t("Alto · Wild", "High · Wild"),
+        }
+    }
+
+    fn shader_preset_summary(&self, preset: ShaderPreset) -> &'static str {
+        match preset {
+            ShaderPreset::Vanilla => self.t("Sin shaders · Máximo FPS", "No shaders · Max FPS"),
+            ShaderPreset::Low => self.t(
+                "Dreamsborne-Default sin sombras",
+                "Dreamsborne-Default without shadows",
+            ),
+            ShaderPreset::High => self.t(
+                "Dreamsborne-Wild con sombras",
+                "Dreamsborne-Wild with shadows",
+            ),
+        }
+    }
+
     fn redetect_launchers(&mut self, cx: &mut Context<Self>) {
         self.detected = DetectedLaunchers::detect(&self.settings);
         self.custom_banner = find_custom_banner(&self.root);
+        self.refresh_shader_state();
         let count = self.detected.installed_count();
         self.session = if let Some(active) = self.active_launcher() {
             Session::Notice(match self.lang() {
@@ -381,6 +464,7 @@ impl Launcher {
                 this.settings.preferred_launcher = Some(LauncherKind::Prism);
                 this.save_settings();
                 this.detected = DetectedLaunchers::detect(&this.settings);
+                this.refresh_shader_state();
                 this.session = Session::Notice(match this.lang() {
                     Language::Es => {
                         format!("Carpeta de datos de Prism: {}", normalized.display())
@@ -400,6 +484,7 @@ impl Launcher {
         }
         self.settings.preferred_launcher = Some(kind);
         self.save_settings();
+        self.refresh_shader_state();
         self.session = Session::Notice(match self.lang() {
             Language::Es => format!("Puente activo cambiado a {}", kind.name()),
             Language::En => format!("Active bridge switched to {}", kind.name()),
@@ -448,6 +533,11 @@ impl Launcher {
             let result = work.await;
             let _ = this.update(cx, |view, cx| {
                 view.refreshing_pack = false;
+                view.pack_unreachable = result
+                    .as_ref()
+                    .err()
+                    .filter(|error| error.is::<Unreachable>())
+                    .map(|error| format!("{error:#}"));
                 match result {
                     Ok(Some(pack)) => {
                         let server_changed = view.pack.as_ref().and_then(|p| p.server.as_ref())
@@ -518,6 +608,7 @@ impl Launcher {
         }
         let settings = self.settings.clone();
         let root = self.root.clone();
+        let pending_shader = self.pending_shader_preset;
         self.session = Session::Working(
             match self.lang() {
                 Language::Es => format!("Preparando instancia en {}…", active.name()),
@@ -533,6 +624,7 @@ impl Launcher {
             game::play_via_bridge(
                 &root,
                 &settings,
+                pending_shader,
                 Arc::new(move |event| {
                     if let Ok(mut value) = send.lock() {
                         *value = Some(event);
@@ -574,6 +666,8 @@ impl Launcher {
                     view.session = match result {
                         Ok((detected, outcome, pack)) => {
                             view.detected = detected;
+                            view.pending_shader_preset = None;
+                            view.refresh_shader_state();
                             if let Some(pack) = pack {
                                 view.pack = Some(pack);
                             }
@@ -630,6 +724,7 @@ impl Launcher {
 
         let root = self.root.clone();
         let settings = self.settings.clone();
+        let pending_shader = self.pending_shader_preset;
         self.session = Session::Working(
             if force_repair {
                 self.t(
@@ -650,7 +745,12 @@ impl Launcher {
             game::sync_instance(
                 &root,
                 &settings,
-                force_repair,
+                if force_repair {
+                    SyncMode::Repair
+                } else {
+                    SyncMode::Update
+                },
+                pending_shader,
                 Arc::new(move |event| {
                     if let Ok(mut value) = send.lock() {
                         *value = Some(event);
@@ -692,6 +792,9 @@ impl Launcher {
                     view.session = match result {
                         Ok((detected, kind, pack)) => {
                             view.detected = detected;
+                            view.pending_shader_preset = None;
+                            view.refresh_shader_state();
+                            view.pack_unreachable = None;
                             let notice = match pack {
                                 Some(p) => {
                                     let rev = p.revision;
@@ -781,6 +884,9 @@ impl Launcher {
                 view.updates = match result {
                     Ok(Some(update)) => Updates::Ready(update),
                     Ok(None) => Updates::Current,
+                    Err(error) if error.is::<Unreachable>() => {
+                        Updates::Unreachable(format!("{error:#}"))
+                    }
                     Err(error) => Updates::Failed(format!("{error:#}")),
                 };
                 cx.notify();
@@ -1043,7 +1149,7 @@ fn pixel_play_button(
             .id(id)
             .tab_index(0)
             .cursor_pointer()
-            .min_w(px(224.))
+            .min_w(px(248.))
             .border_1()
             .border_color(rgb(PIXEL_OUTLINE))
             .bg(rgb(GREEN_FACE))
@@ -1057,18 +1163,18 @@ fn pixel_play_button(
             .child(div().h(px(2.)).w_full().bg(rgb(GREEN_TOP)))
             .child(
                 div()
-                    .h(px(38.))
+                    .h(px(45.))
                     .px_6()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(shadow_text(text, 16., 0xffffff, GREEN_TEXT_SHADOW, 1.)),
+                    .child(shadow_text(text, 18., 0xffffff, GREEN_TEXT_SHADOW, 1.)),
             )
             .child(div().h(px(3.)).w_full().bg(rgb(GREEN_BOTTOM)))
     } else {
         div()
             .id(id)
-            .min_w(px(224.))
+            .min_w(px(248.))
             .border_1()
             .border_color(rgb(PIXEL_OUTLINE))
             .bg(rgb(0x2a2a2a))
@@ -1077,7 +1183,7 @@ fn pixel_play_button(
             .child(div().h(px(1.)).w_full().bg(rgb(HAIRLINE_TOP)))
             .child(
                 div()
-                    .h(px(40.))
+                    .h(px(47.))
                     .px_6()
                     .flex()
                     .items_center()
@@ -1091,115 +1197,7 @@ fn pixel_play_button(
     }
 }
 
-fn nav_tab(id: &'static str, text: &'static str, active: bool) -> Stateful<Div> {
-    div()
-        .id(id)
-        .cursor_pointer()
-        .h(px(34.))
-        .px_2()
-        .flex()
-        .flex_col()
-        .justify_between()
-        .items_center()
-        .hover(|s| s.bg(rgb(BG_HOVER)))
-        .child(div().h(px(3.)))
-        .child(
-            div()
-                .text_sm()
-                .font_weight(if active {
-                    FontWeight::BOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(rgb(if active { TEXT } else { MUTED }))
-                .child(text),
-        )
-        .child(
-            div()
-                .h(px(3.))
-                .w_full()
-                .bg(if active {
-                    rgb(ONLINE_DOT)
-                } else {
-                    rgba(0x00000000)
-                }),
-        )
-}
-
-fn sidebar_row(
-    id: &'static str,
-    icon_asset: &'static str,
-    title: impl Into<SharedString>,
-    subtitle: Option<SharedString>,
-    active: bool,
-    dimmed: bool,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .when(!dimmed, |el| el.cursor_pointer())
-        .w_full()
-        .bg(if active {
-            rgb(BG_ACTIVE_ROW)
-        } else {
-            rgb(BG_BAR)
-        })
-        .border_b_1()
-        .border_color(rgb(PIXEL_OUTLINE))
-        .when(!dimmed && !active, |el| el.hover(|s| s.bg(rgb(BG_HOVER))))
-        .flex()
-        .flex_col()
-        .child(div().h(px(1.)).w_full().bg(rgb(if active {
-            HAIRLINE_HOVER
-        } else {
-            HAIRLINE_TOP
-        })))
-        .child(
-            div()
-                .h(px(50.))
-                .pr_3()
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .w(px(3.))
-                        .h_full()
-                        .bg(if active {
-                            rgb(ONLINE_DOT)
-                        } else {
-                            rgba(0x00000000)
-                        }),
-                )
-                .child(
-                    div()
-                        .when(dimmed, |el| el.opacity(0.45))
-                        .child(pixel_icon(icon_asset, 26.)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(if dimmed {
-                                    SUBTLE
-                                } else if active {
-                                    TEXT
-                                } else {
-                                    0xdadada
-                                }))
-                                .child(title.into()),
-                        )
-                        .when_some(subtitle, |col, sub| col.child(caption(sub, SUBTLE))),
-                ),
-        )
-}
-
-fn sidebar_footer_row(
+fn nav_row(
     id: &'static str,
     icon_asset: &'static str,
     text: &'static str,
@@ -1209,51 +1207,217 @@ fn sidebar_footer_row(
         .id(id)
         .cursor_pointer()
         .w_full()
-        .bg(if active {
-            rgb(BG_ACTIVE_ROW)
-        } else {
-            rgb(BG_BAR)
-        })
-        .border_t_1()
-        .border_color(rgb(PIXEL_OUTLINE))
+        .h(px(42.))
+        .pr_3()
+        .bg(rgb(if active { BG_ACTIVE_ROW } else { BG_BAR }))
         .when(!active, |el| el.hover(|s| s.bg(rgb(BG_HOVER))))
         .flex()
-        .flex_col()
-        .child(div().h(px(1.)).w_full().bg(rgb(if active {
-            HAIRLINE_HOVER
+        .items_center()
+        .gap_3()
+        .child(div().w(px(3.)).h_full().bg(if active {
+            rgb(ONLINE_DOT)
         } else {
-            HAIRLINE_TOP
-        })))
+            rgba(0x00000000)
+        }))
+        .child(pixel_icon(icon_asset, 18.).when(!active, |icon| icon.opacity(0.7)))
         .child(
             div()
-                .h(px(40.))
-                .pr_3()
+                .text_sm()
+                .font_weight(if active {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(rgb(if active { TEXT } else { 0xc8c8c8 }))
+                .child(text),
+        )
+}
+
+/// A server or launcher in the sidebar: icon, name and one line of state.
+fn sidebar_row(
+    id: &'static str,
+    icon_asset: &'static str,
+    icon_px: f32,
+    title: impl Into<SharedString>,
+    state: Div,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w_full()
+        .px_3()
+        .py_3()
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(
+            div()
+                .w(px(34.))
+                .flex_none()
                 .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .w(px(3.))
-                        .h_full()
-                        .bg(if active {
-                            rgb(ONLINE_DOT)
-                        } else {
-                            rgba(0x00000000)
-                        }),
-                )
-                .child(pixel_icon(icon_asset, 18.))
+                .justify_center()
+                .child(pixel_icon(icon_asset, icon_px)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
                 .child(
                     div()
                         .text_xs()
+                        .line_height(px(17.))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(if active { TEXT } else { 0xd8d8d8 }))
-                        .child(text),
-                ),
+                        .text_color(rgb(TEXT))
+                        .truncate()
+                        .child(title.into()),
+                )
+                .child(state),
+        )
+}
+
+fn state_line(dot: u32, text: impl Into<SharedString>, color: u32) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(pixel_dot(dot).flex_none())
+        .child(caption(text, color).min_w_0().truncate())
+}
+
+fn divider() -> Div {
+    div().h(px(1.)).w_full().flex_none().bg(rgb(HAIRLINE_TOP))
+}
+
+fn pixel_switch(id: impl Into<gpui::ElementId>, on: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .tab_index(0)
+        .cursor_pointer()
+        .flex_none()
+        .w(px(44.))
+        .h(px(22.))
+        .p(px(2.))
+        .border_1()
+        .border_color(rgb(PIXEL_OUTLINE))
+        .bg(rgb(if on { GREEN_FACE } else { BG_DEEP }))
+        .hover(|s| s.border_color(rgb(HAIRLINE_HOVER)))
+        .focus(|s| s.border_color(rgb(0xd8d8d8)))
+        .flex()
+        .when(on, |el| el.justify_end())
+        .child(
+            div()
+                .w(px(18.))
+                .h_full()
+                .bg(rgb(if on { TEXT } else { SUBTLE })),
+        )
+}
+
+/// Title and explanation on the left, control on the right.
+fn setting_row(
+    title: impl Into<SharedString>,
+    hint: impl Into<SharedString>,
+    control: impl IntoElement,
+) -> Div {
+    div()
+        .px_4()
+        .py_3()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(label(title, TEXT))
+                .child(caption(hint, MUTED)),
+        )
+        .child(control)
+}
+
+fn panel_heading(text: impl Into<SharedString>, detail: impl Into<SharedString>) -> Div {
+    div()
+        .px_4()
+        .py_2()
+        .bg(rgb(BG_BAR))
+        .border_b_1()
+        .border_color(rgb(PIXEL_OUTLINE))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .child(
+            div()
+                .text_xs()
+                .line_height(px(18.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(TEXT))
+                .child(text.into()),
+        )
+        .child(caption(detail, MUTED))
+}
+
+/// Scrolling body shared by every page but Play.
+fn page_body(id: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .bg(rgb(BG_MAIN))
+        .p_5()
+        .flex()
+        .flex_col()
+        .gap_4()
+}
+
+fn page_heading(title: impl Into<SharedString>, detail: impl Into<SharedString>) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(section_title(title))
+                .child(caption(detail, MUTED).truncate()),
         )
 }
 
 impl Launcher {
+    fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        self.confirm_uninstall = false;
+        cx.notify();
+    }
+
     fn sidebar(&self, cx: &mut Context<Self>) -> Div {
+        let (ping_text, ping_dot) = match &self.ping {
+            PingState::Checking => (self.t("Comprobando…", "Checking…").to_owned(), SUBTLE),
+            PingState::Online(info) => (
+                format!(
+                    "{}/{} {} · {} ms",
+                    info.online,
+                    info.max,
+                    self.t("jugadores", "players"),
+                    info.latency_ms
+                ),
+                ONLINE_DOT,
+            ),
+            PingState::Offline => (
+                self.t("Servidor apagado", "Server offline").to_owned(),
+                ERROR,
+            ),
+        };
+
         let active = self.active_launcher();
         let (bridge_icon, bridge_title, bridge_dot, bridge_sub) = match active {
             Some(kind) => {
@@ -1263,7 +1427,7 @@ impl Launcher {
                     &self.settings.prism_instance,
                 );
                 let sub = if exists {
-                    self.t("Puente listo · Abrir", "Bridge ready · Open")
+                    self.t("Listo · Abrir", "Ready · Open")
                 } else {
                     self.t("Detectado · Abrir", "Detected · Open")
                 };
@@ -1273,57 +1437,44 @@ impl Launcher {
                 "icons/prism.png",
                 "Prism Launcher",
                 WARN,
-                self.t("Instalar puente", "Install bridge"),
+                self.t("Falta instalarlo", "Not installed yet"),
             ),
         };
 
-        let top_bridge = div()
-            .id("sidebar-bridge")
-            .cursor_pointer()
-            .w_full()
-            .h(px(64.))
-            .px_3()
-            .flex()
-            .items_center()
-            .gap_3()
-            .border_b_2()
-            .border_color(rgb(PIXEL_OUTLINE))
-            .hover(|s| s.bg(rgb(BG_HOVER)))
-            .on_click(cx.listener(|this, _, _, cx| this.open_active_launcher(cx)))
-            .child(
-                div()
-                    .relative()
-                    .size(px(30.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(pixel_icon(bridge_icon, 26.))
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .right_0()
-                            .child(pixel_dot(bridge_dot)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(TEXT))
-                            .child(bridge_title),
-                    )
-                    .child(caption(bridge_sub, MUTED)),
-            );
+        let nav = [
+            (
+                Page::Play,
+                "nav-play",
+                "icons/play.png",
+                self.t("Jugar", "Play"),
+            ),
+            (Page::Mods, "nav-mods", "icons/mods.png", "Mods"),
+            (
+                Page::News,
+                "nav-news",
+                "icons/news.png",
+                self.t("Novedades", "What's new"),
+            ),
+            (
+                Page::Settings,
+                "nav-settings",
+                "icons/settings.png",
+                self.t("Ajustes", "Settings"),
+            ),
+        ]
+        .into_iter()
+        .fold(
+            div().py_2().flex().flex_col(),
+            |col, (page, id, icon, text)| {
+                col.child(
+                    nav_row(id, icon, text, self.page == page)
+                        .on_click(cx.listener(move |this, _, _, cx| this.go(page, cx))),
+                )
+            },
+        );
 
         div()
-            .w(px(222.))
+            .w(px(214.))
             .flex_none()
             .h_full()
             .bg(rgb(BG_BAR))
@@ -1331,226 +1482,68 @@ impl Launcher {
             .border_color(rgb(PIXEL_OUTLINE))
             .flex()
             .flex_col()
-            .justify_between()
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(top_bridge)
-                    .child(
-                        sidebar_row(
-                            "inst-smp",
-                            "icons/smp.png",
-                            crate::channel::INSTANCE_DISPLAY_NAME,
-                            Some(
-                                self.pack
-                                    .as_ref()
-                                    .map(|p| format!("{} · Fabric {}", p.minecraft, p.fabric))
-                                    .unwrap_or_else(|| "26.4 · Fabric".to_owned())
-                                    .into(),
-                            ),
-                            true,
-                            false,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.page = Page::Play;
-                            cx.notify();
-                        })),
-                    )
-                    .child(sidebar_row(
-                        "inst-rpg",
-                        "icons/rpg.png",
-                        "Dreamsborne RPG",
-                        Some(self.t("Próximamente", "Coming soon").into()),
-                        false,
-                        true,
-                    )),
+                sidebar_row(
+                    "server-smp",
+                    "icons/smp.png",
+                    34.,
+                    crate::channel::INSTANCE_DISPLAY_NAME,
+                    state_line(ping_dot, ping_text, MUTED),
+                )
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(BG_HOVER)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.refresh_ping(cx);
+                    this.go(Page::Play, cx);
+                })),
+            )
+            .child(divider())
+            .child(nav)
+            .child(div().flex_1())
+            .child(
+                sidebar_row(
+                    "server-rpg",
+                    "icons/rpg.png",
+                    24.,
+                    "Dreamsborne RPG",
+                    caption(self.t("Próximamente", "Coming soon"), MUTED),
+                )
+                .opacity(0.45),
+            )
+            .child(divider())
+            .child(
+                sidebar_row(
+                    "sidebar-bridge",
+                    bridge_icon,
+                    26.,
+                    bridge_title,
+                    state_line(bridge_dot, bridge_sub, MUTED),
+                )
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(BG_HOVER)))
+                .on_click(cx.listener(|this, _, _, cx| this.open_active_launcher(cx))),
             )
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        sidebar_footer_row(
-                            "side-news",
-                            "icons/news.png",
-                            self.t("NOVEDADES", "PATCH NOTES"),
-                            self.page == Page::News,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.page = Page::News;
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        sidebar_footer_row(
-                            "side-settings",
-                            "icons/settings.png",
-                            self.t("AJUSTES", "SETTINGS"),
-                            self.page == Page::Settings,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.page = Page::Settings;
-                            this.confirm_uninstall = false;
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        sidebar_footer_row(
-                            "side-folder",
-                            "icons/folder.png",
-                            self.t("CARPETA", "FOLDER"),
-                            false,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| this.show_instance_folder(cx))),
-                    )
-                    .child(
-                        div()
-                            .h(px(30.))
-                            .px_4()
-                            .border_t_2()
-                            .border_color(rgb(0x161616))
-                            .bg(rgb(0x1b1b1b))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(caption(
-                                crate::channel::VERSION_LABEL,
-                                if crate::channel::IS_DEV { 0xf5a623 } else { SUBTLE },
-                            ))
-                            .child(caption(format!("{} GB", self.settings.memory_gb), SUBTLE)),
-                    ),
-            )
-    }
-
-    fn header(&self, cx: &mut Context<Self>) -> Div {
-        let (ping_text, ping_color) = match &self.ping {
-            PingState::Checking => (self.t("Comprobando…", "Checking…").to_owned(), SUBTLE),
-            PingState::Online(info) => (
-                format!("Online · {}/{} ({} ms)", info.online, info.max, info.latency_ms),
-                ONLINE_DOT,
-            ),
-            PingState::Offline => (self.t("Offline", "Offline").to_owned(), ERROR),
-        };
-
-        div()
-            .h(px(64.))
-            .flex_none()
-            .px_5()
-            .bg(rgb(BG_BAR))
-            .border_b_2()
-            .border_color(rgb(PIXEL_OUTLINE))
-            .flex()
-            .items_end()
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .px_2()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(MUTED))
-                                    .child("DREAMSBORNE SMP"),
-                            )
-                            .when(crate::channel::IS_DEV, |row| {
-                                row.child(
-                                    div()
-                                        .px_1p5()
-                                        .py(px(1.))
-                                        .bg(rgb(0x4a3108))
-                                        .border_1()
-                                        .border_color(rgb(0xf5a623))
-                                        .text_xs()
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(rgb(0xf5a623))
-                                        .child("DEV"),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                nav_tab(
-                                    "tab-play",
-                                    self.t("Jugar", "Play"),
-                                    self.page == Page::Play,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.page = Page::Play;
-                                    cx.notify();
-                                })),
-                            )
-                            .child(
-                                nav_tab(
-                                    "tab-install",
-                                    self.t("Instalación", "Installation"),
-                                    self.page == Page::Installation,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.page = Page::Installation;
-                                    cx.notify();
-                                })),
-                            )
-                            .child(
-                                nav_tab(
-                                    "tab-news",
-                                    self.t("Notas de la actualización", "Patch Notes"),
-                                    self.page == Page::News,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.page = Page::News;
-                                    cx.notify();
-                                })),
-                            )
-                            .child(
-                                nav_tab(
-                                    "tab-settings",
-                                    self.t("Ajustes", "Settings"),
-                                    self.page == Page::Settings,
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.page = Page::Settings;
-                                    this.confirm_uninstall = false;
-                                    cx.notify();
-                                })),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .pb_2()
+                    .h(px(26.))
+                    .flex_none()
+                    .px_4()
+                    .bg(rgb(BG_DEEP))
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .id("server-ping")
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_2()
-                            .py_1()
-                            .border_1()
-                            .border_color(rgb(PIXEL_OUTLINE))
-                            .bg(rgb(0x1b1b1b))
-                            .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(HAIRLINE_HOVER)))
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_ping(cx)))
-                            .child(pixel_dot(ping_color))
-                            .child(caption(ping_text, TEXT)),
-                    ),
+                    .justify_between()
+                    .child(caption(
+                        crate::channel::VERSION_LABEL,
+                        if crate::channel::IS_DEV {
+                            0xf5a623
+                        } else {
+                            SUBTLE
+                        },
+                    ))
+                    .child(caption(
+                        format!("{} GB RAM", self.settings.memory_gb),
+                        SUBTLE,
+                    )),
             )
     }
 
@@ -1629,46 +1622,15 @@ impl Launcher {
                         TEXT,
                     )),
             ),
-            Updates::Failed(error) if update::enabled() => {
-                let error = error.clone();
-                Some(
-                    div()
-                        .flex_none()
-                        .px_5()
-                        .py_2()
-                        .bg(rgb(0x2d1f1f))
-                        .border_b_2()
-                        .border_color(rgb(PIXEL_OUTLINE))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(pixel_dot(ERROR))
-                                .child(caption(
-                                    self.t(
-                                        "No se pudo comprobar si hay actualizaciones del launcher.",
-                                        "Could not check for launcher updates.",
-                                    ),
-                                    TEXT,
-                                )),
-                        )
-                        .child(
-                            pixel_button(
-                                "top-retry-update",
-                                self.t("Reintentar", "Retry"),
-                                ButtonTone::Stone,
-                                None,
-                            )
-                            .tooltip(move |_, cx| cx.new(|_| Tooltip(error.clone())).into())
-                            .on_click(cx.listener(|this, _, _, cx| this.check_updates(cx))),
-                        ),
-                )
-            }
+            Updates::Failed(error) if update::enabled() => Some(self.retry_banner(
+                ERROR,
+                self.t(
+                    "No se pudo comprobar si hay actualizaciones del launcher.",
+                    "Could not check for launcher updates.",
+                ),
+                error.clone(),
+                cx,
+            )),
             _ if pack_needs_update => {
                 let rev = self.pack.as_ref().map_or(0, |p| p.revision);
                 let message = format!(
@@ -1711,27 +1673,71 @@ impl Launcher {
                         }),
                 )
             }
-            _ => None,
+            updates => {
+                let detail = match updates {
+                    Updates::Unreachable(error) => Some(error),
+                    _ => self.pack_unreachable.as_ref(),
+                }?;
+                let message = if self.pack.is_some() {
+                    self.t(
+                        "El servidor de actualizaciones no responde. Puedes jugar con lo que ya tienes instalado.",
+                        "The update server is not responding. You can play with what is already installed.",
+                    )
+                } else {
+                    self.t(
+                        "El servidor de actualizaciones no responde y todavía no hay nada instalado.",
+                        "The update server is not responding and nothing is installed yet.",
+                    )
+                };
+                Some(self.retry_banner(WARN, message, detail.clone(), cx))
+            }
         }
     }
 
-    fn play_page(&self, cx: &mut Context<Self>) -> Div {
-        let hero = div()
-            .flex_1()
-            .min_h(px(230.))
-            .w_full()
+    fn retry_banner(
+        &self,
+        dot: u32,
+        message: &'static str,
+        detail: String,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex_none()
+            .px_5()
+            .py_2()
+            .bg(rgb(if dot == ERROR { 0x2d1f1f } else { 0x2b2619 }))
+            .border_b_2()
+            .border_color(rgb(PIXEL_OUTLINE))
             .flex()
-            .flex_col()
             .items_center()
-            .pt_4()
+            .justify_between()
+            .gap_3()
             .child(
-                img("logo.png")
-                    .w(px(360.))
-                    .h(px(144.))
-                    .object_fit(ObjectFit::Contain)
-                    .flex_none(),
-            );
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(pixel_dot(dot))
+                    .child(caption(message, TEXT)),
+            )
+            .child(
+                pixel_button(
+                    "top-retry-update",
+                    self.t("Reintentar", "Retry"),
+                    ButtonTone::Stone,
+                    None,
+                )
+                .tooltip(move |_, cx| cx.new(|_| Tooltip(detail.clone())).into())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if update::enabled() {
+                        this.check_updates(cx);
+                    }
+                    this.refresh_pack(cx);
+                })),
+            )
+    }
 
+    fn play_page(&self, cx: &mut Context<Self>) -> Div {
         let mut page = div()
             .relative()
             .flex_1()
@@ -1753,12 +1759,138 @@ impl Launcher {
                     .object_fit(ObjectFit::Cover),
             );
         }
-        page.child(hero)
-            .child(self.play_strip(cx))
-            .child(self.lower_feed(cx))
+        page.child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .justify_center()
+                .pt_5()
+                .child(
+                    img("logo.png")
+                        .w(px(400.))
+                        .h(px(156.))
+                        .object_fit(ObjectFit::Contain)
+                        .flex_none(),
+                ),
+        )
+        .children(self.news_line(cx))
+        .child(self.shader_bar(cx))
+        .child(self.dock(PANEL_ALPHA, cx))
     }
 
-    fn play_strip(&self, cx: &mut Context<Self>) -> Div {
+    /// Compact shader selector right above the Play dock.
+    fn shader_bar(&self, cx: &mut Context<Self>) -> Div {
+        let busy = self.busy();
+        let status_text: SharedString = match &self.shader_state {
+            ShaderState::Preset(preset) => self.shader_preset_summary(*preset).into(),
+            ShaderState::Custom(name) => match self.lang() {
+                Language::Es => format!("Personalizado · {name}"),
+                Language::En => format!("Custom · {name}"),
+            }
+            .into(),
+        };
+
+        let buttons = ShaderPreset::ALL.into_iter().fold(
+            div().flex_none().flex().items_center().gap_2(),
+            |row, preset| {
+                let selected = self.shader_state == ShaderState::Preset(preset);
+                let tone = if selected {
+                    ButtonTone::Green
+                } else {
+                    ButtonTone::Stone
+                };
+                let tip = match self.lang() {
+                    Language::Es => format!(
+                        "{} · En el juego: K activa/desactiva, J cambia shaderpacks",
+                        self.shader_preset_summary(preset)
+                    ),
+                    Language::En => format!(
+                        "{} · In-game: K toggles shaders, J opens shaderpacks",
+                        self.shader_preset_summary(preset)
+                    ),
+                };
+                let btn = pixel_button(preset.id(), self.shader_preset_label(preset), tone, None)
+                    .tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into());
+                row.child(if busy {
+                    btn.opacity(0.5)
+                } else {
+                    btn.on_click(
+                        cx.listener(move |this, _, _, cx| this.select_shader_preset(preset, cx)),
+                    )
+                })
+            },
+        );
+
+        div()
+            .flex_none()
+            .mx_5()
+            .mb_3()
+            .px_3()
+            .py_2()
+            .bg(rgba((BG_DEEP << 8) | PANEL_ALPHA))
+            .border_1()
+            .border_color(rgb(PIXEL_OUTLINE))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_xs()
+                            .line_height(px(16.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(TEXT))
+                            .child("Shaders"),
+                    )
+                    .child(caption(status_text, 0xd0d0d0).truncate()),
+            )
+            .child(buttons)
+    }
+
+    /// The latest patch note in one line over the artwork.
+    fn news_line(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let pack = self.pack.as_ref()?;
+        let changelog = pack.changelog.clone()?;
+        Some(
+            div()
+                .id("play-news")
+                .cursor_pointer()
+                .flex_none()
+                .mx_5()
+                .mb_2()
+                .h(px(38.))
+                .px_3()
+                .bg(rgba((BG_DEEP << 8) | PANEL_ALPHA))
+                .border_1()
+                .border_color(rgb(PIXEL_OUTLINE))
+                .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(HAIRLINE_HOVER)))
+                .on_click(cx.listener(|this, _, _, cx| this.go(Page::News, cx)))
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(pixel_icon("icons/news.png", 16.))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(TEXT))
+                        .child(self.t("Novedades", "What's new")),
+                )
+                .child(caption(changelog, 0xd0d0d0).flex_1().min_w_0().truncate()),
+        )
+    }
+
+    /// Bottom bar of every page: what is happening on the left, the main button on the right.
+    fn dock(&self, alpha: u32, cx: &mut Context<Self>) -> Div {
         let active = self.active_launcher();
         let needs_update = self
             .pack
@@ -1870,71 +2002,54 @@ impl Launcher {
         });
 
         let bridge_icon = active.map_or("icons/smp.png", LauncherKind::icon_asset);
-        let version_box = div()
-            .id("strip-bridge-box")
+        // An error takes the whole space, and the tooltip has what still does not fit.
+        let failed = matches!(self.session, Session::Failed(_));
+        let error = failed.then(|| status_line.clone());
+        let state = div()
+            .id("dock-state")
             .cursor_pointer()
-            .px_3()
-            .py_2()
-            .bg(rgb(0x181818))
-            .border_1()
-            .border_color(rgb(PIXEL_OUTLINE))
-            .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(HAIRLINE_HOVER)))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.page = Page::Settings;
-                this.confirm_uninstall = false;
-                cx.notify();
-            }))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .px_5()
+            .hover(|s| s.bg(rgba(0xffffff0d)))
+            .when_some(error, |el, error| {
+                el.tooltip(move |_, cx| cx.new(|_| Tooltip(error.clone())).into())
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.go(Page::Settings, cx)))
             .flex()
             .items_center()
             .gap_3()
-            .child(pixel_icon(bridge_icon, 22.))
+            .child(pixel_icon(bridge_icon, 28.))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(TEXT))
-                            .child(self.settings.prism_instance.clone()),
-                    )
-                    .child(caption(status_line, status_color)),
-            );
-
-        div()
-            .flex_none()
-            .bg(rgba((BG_BAR << 8) | PANEL_ALPHA))
-            .border_t_2()
-            .border_b_2()
-            .border_color(rgb(PIXEL_OUTLINE))
-            .flex()
-            .flex_col()
-            .child(div().h(px(2.)).w_full().bg(rgba((0x323232 << 8) | PANEL_ALPHA)))
-            .child(
-                div()
-                    .px_5()
-                    .py_3()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_4()
-                    .child(div().flex_1().min_w_0().child(version_box))
-                    .child(cta)
-                    .child(div().flex_1()),
-            )
-            .when_some(fraction, |strip, fraction| {
-                strip.child(
-                    div()
-                        .px_5()
-                        .pb_3()
-                        .child(
+                    .when(!failed, |col| {
+                        col.child(
                             div()
-                                .h(px(12.))
+                                .text_sm()
+                                .line_height(px(18.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(TEXT))
+                                .truncate()
+                                .child(self.settings.prism_instance.clone()),
+                        )
+                    })
+                    .child(
+                        caption(status_line, status_color)
+                            .line_clamp(if failed { 3 } else { 2 })
+                            .text_ellipsis(),
+                    )
+                    .when_some(fraction, |col, fraction| {
+                        col.child(
+                            div()
+                                .mt_1()
+                                .h(px(8.))
                                 .w_full()
-                                .border_2()
+                                .border_1()
                                 .border_color(rgb(PIXEL_OUTLINE))
                                 .bg(rgb(BG_DEEP))
                                 .child(
@@ -1942,326 +2057,229 @@ impl Launcher {
                                         .h_full()
                                         .w(relative(fraction.clamp(0., 1.)))
                                         .bg(rgb(GREEN_FACE))
-                                        .flex()
-                                        .flex_col()
-                                        .justify_between()
-                                        .child(div().h(px(2.)).w_full().bg(rgb(GREEN_TOP)))
-                                        .child(div().h(px(2.)).w_full().bg(rgb(GREEN_BOTTOM))),
+                                        .child(div().h(px(2.)).w_full().bg(rgb(GREEN_TOP))),
                                 ),
-                        ),
-                )
-            })
-    }
-
-    fn lower_feed(&self, cx: &mut Context<Self>) -> Div {
-        let active_name = self
-            .active_launcher()
-            .map_or("Prism Launcher", LauncherKind::name);
-        let pack_summary = match &self.pack {
-            Some(p) => format!(
-                "{} mods{} · Rev. {}",
-                p.active_mods(&self.settings).len(),
-                if p.resource_pack.is_some() {
-                    " · Resource Pack integrado"
-                } else {
-                    ""
-                },
-                p.revision
-            ),
-            None => match self.lang() {
-                Language::Es => format!("Instancia lista para sincronizar en {active_name}."),
-                Language::En => format!("Instance ready to sync into {active_name}."),
-            },
-        };
-
-        let changelog = self
-            .pack
-            .as_ref()
-            .and_then(|p| p.changelog.clone())
-            .unwrap_or_else(|| {
-                self.t(
-                    "Sin notas todavía. Aquí aparecerán los cambios de cada actualización del pack.",
-                    "No patch notes yet. Pack update notes will appear here.",
-                )
-                .to_owned()
-            });
+                        )
+                    }),
+            );
 
         div()
             .flex_none()
-            .px_5()
-            .py_4()
+            .h(px(80.))
+            .bg(rgba((BG_BAR << 8) | alpha))
+            .border_t_2()
+            .border_color(rgb(PIXEL_OUTLINE))
             .flex()
-            .gap_3()
-            .child(
-                div()
-                    .id("feed-install")
-                    .cursor_pointer()
-                    .flex_1()
-                    .min_w_0()
-                    .border_1()
-                    .border_color(rgb(PIXEL_OUTLINE))
-                    .bg(rgba((BG_PANEL << 8) | PANEL_ALPHA))
-                    .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(HAIRLINE_HOVER)))
-                    .flex()
-                    .flex_col()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.page = Page::Installation;
-                        cx.notify();
-                    }))
-                    .child(div().h(px(1.)).w_full().bg(rgb(HAIRLINE_TOP)))
-                    .child(
-                        div()
-                            .p_4()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(pixel_icon("icons/smp.png", 26.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(rgb(TEXT))
-                                            .child(self.t("Instalación", "Installation")),
-                                    )
-                                    .child(caption(pack_summary, MUTED)),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .id("feed-news")
-                    .cursor_pointer()
-                    .flex_1()
-                    .min_w_0()
-                    .border_1()
-                    .border_color(rgb(PIXEL_OUTLINE))
-                    .bg(rgba((BG_PANEL << 8) | PANEL_ALPHA))
-                    .hover(|s| s.bg(rgb(BG_HOVER)).border_color(rgb(HAIRLINE_HOVER)))
-                    .flex()
-                    .flex_col()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.page = Page::News;
-                        cx.notify();
-                    }))
-                    .child(div().h(px(1.)).w_full().bg(rgb(HAIRLINE_TOP)))
-                    .child(
-                        div()
-                            .p_4()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(pixel_icon("icons/news.png", 26.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(rgb(TEXT))
-                                            .child(self.t(
-                                                "Notas de la actualización",
-                                                "Patch Notes",
-                                            )),
-                                    )
-                                    .child(caption(changelog, MUTED)),
-                            ),
-                    ),
-            )
+            .items_center()
+            .child(state)
+            .child(div().flex_none().pr_5().child(cta))
     }
 
-    fn installation_page(&self, cx: &mut Context<Self>) -> Div {
-        let active_name = self
-            .active_launcher()
-            .map_or("Prism Launcher", LauncherKind::name);
-        let folder_hint = game::instance_folder(&self.root, &self.settings, &self.detected)
-            .map(|p| p.display().to_string())
+    fn mods_page(&self, cx: &mut Context<Self>) -> Div {
+        let folder = game::instance_folder(&self.root, &self.settings, &self.detected)
+            .map(|path| path.display().to_string())
             .unwrap_or_else(|| {
-                format!(
-                    "PrismLauncher/instances/{}",
-                    crate::channel::DEFAULT_INSTANCE_ID
+                self.t(
+                    "La instancia se crea al actualizar por primera vez.",
+                    "The instance is created by the first update.",
                 )
+                .to_owned()
             });
-
-        let mut body = div()
-            .flex_1()
-            .min_h_0()
-            .bg(rgb(BG_MAIN))
-            .p_5()
+        let tools = div()
+            .flex_none()
             .flex()
-            .flex_col()
-            .gap_4()
+            .gap_2()
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(section_title(self.t("Instalación", "Installation")))
-                            .child(caption(format!("{active_name} · {folder_hint}"), MUTED)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                pixel_button(
-                                    "inst-repair",
-                                    self.t("Verificar y reparar", "Verify & Repair"),
-                                    ButtonTone::Green,
-                                    Some("icons/sync.png"),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.sync_only(true, cx);
-                                })),
-                            )
-                            .child(
-                                pixel_button(
-                                    "inst-log",
-                                    self.t("Último log", "Latest Log"),
-                                    ButtonTone::Stone,
-                                    Some("icons/news.png"),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_latest_log(cx);
-                                })),
-                            ),
-                    ),
-            );
-
-        if let Some(pack) = &self.pack {
-            let active = pack.active_mods(&self.settings);
-            let rp_text = match &pack.resource_pack {
-                Some(rp) => format!(
-                    "{} ({:.1} MB · SHA-1 {}…)",
-                    rp.target,
-                    rp.size as f64 / 1_000_000.0,
-                    &rp.sha1[..8]
-                ),
-                None => self.t("Ninguno", "None").to_owned(),
-            };
-            body = body
-                .child(
-                    pixel_panel().child(
-                        div()
-                            .p_4()
-                            .flex()
-                            .justify_between()
-                            .gap_4()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(caption("Minecraft / Fabric", MUTED))
-                                    .child(label(
-                                        format!(
-                                            "{} · Fabric {} · Rev. {}",
-                                            pack.minecraft, pack.fabric, pack.revision
-                                        ),
-                                        TEXT,
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(caption("Resource Pack", MUTED))
-                                    .child(label(rp_text, TEXT)),
-                            ),
-                    ),
+                pixel_button(
+                    "mods-repair",
+                    self.t("Verificar y reparar", "Verify & Repair"),
+                    ButtonTone::Stone,
+                    Some("icons/sync.png"),
                 )
-                .child(
-                    pixel_panel().flex_1().min_h_0().child(
-                        pixel_box_body()
-                            .gap_2()
-                            .child(caption(
-                                format!(
-                                    "{} ({})",
-                                    self.t("Mods activos", "Active mods"),
-                                    active.len()
-                                ),
-                                MUTED,
-                            ))
-                            .child(active.iter().take(12).fold(
-                                div().flex().flex_col().gap_1(),
-                                |col, m| {
-                                    col.child(
-                                        div()
-                                            .flex()
-                                            .justify_between()
-                                            .child(caption(m.name.clone(), TEXT))
-                                            .child(caption(
-                                                format!(
-                                                    "{:.1} MB",
-                                                    (m.size as f64 / 1_000_000.0).max(0.1)
-                                                ),
-                                                SUBTLE,
-                                            )),
-                                    )
-                                },
-                            ))
-                            .when(active.len() > 12, |c| {
-                                c.child(caption(
-                                    format!(
-                                        "+ {} {}",
-                                        active.len() - 12,
-                                        self.t("mods más", "more mods")
-                                    ),
-                                    MUTED,
-                                ))
-                            }),
-                    ),
-                );
-        } else {
-            body = body.child(
-                pixel_panel().child(
-                    pixel_box_body()
-                        .gap_2()
-                        .child(label(
-                            match self.lang() {
-                                Language::Es => format!(
-                                    "Pulsa Actualizar para crear la instancia {} (Minecraft 26.4 + Fabric 0.20.1) en {active_name}.",
-                                    crate::channel::DEFAULT_INSTANCE_ID
-                                ),
-                                Language::En => format!(
-                                    "Click Update to create the {} instance (Minecraft 26.4 + Fabric 0.20.1) in {active_name}.",
-                                    crate::channel::DEFAULT_INSTANCE_ID
-                                ),
-                            },
-                            MUTED,
-                        ))
-                        .child(caption(
-                            self.t(
-                                "Tip: guarda una captura real del juego como banner.png junto al .exe o en la carpeta del launcher para usarla de fondo.",
-                                "Tip: place a real in-game screenshot named banner.png beside the executable or in the launcher folder to use it as the hero background.",
-                            ),
-                            SUBTLE,
-                        )),
-                ),
+                .on_click(cx.listener(|this, _, _, cx| this.sync_only(true, cx))),
+            )
+            .child(
+                pixel_button(
+                    "mods-folder",
+                    self.t("Carpeta", "Folder"),
+                    ButtonTone::Stone,
+                    Some("icons/folder.png"),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.show_instance_folder(cx))),
+            )
+            .child(
+                pixel_button(
+                    "mods-log",
+                    self.t("Último log", "Latest Log"),
+                    ButtonTone::Stone,
+                    Some("icons/news.png"),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.open_latest_log(cx))),
             );
-        }
+        let body = page_body("mods-page").child(page_heading("Mods", folder).child(tools));
 
+        let body = match &self.pack {
+            Some(pack) => body
+                .child(self.pack_facts(pack))
+                .children(self.optional_mods(pack, cx))
+                .child(self.installed_mods(pack)),
+            None => body.child(
+                pixel_panel().child(pixel_box_body().child(label(
+                    self.t(
+                        "Pulsa el botón verde para descargar Minecraft, Fabric y los mods de Dreamsborne.",
+                        "Press the green button to download Minecraft, Fabric and the Dreamsborne mods.",
+                    ),
+                    MUTED,
+                ))),
+            ),
+        };
+        self.page_with_dock(body, cx)
+    }
+
+    fn page_with_dock(&self, body: Stateful<Div>, cx: &mut Context<Self>) -> Div {
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
             .child(body)
-            .child(self.play_strip(cx))
+            .child(self.dock(0xff, cx))
+    }
+
+    fn pack_facts(&self, pack: &Pack) -> Div {
+        let (resource_pack, detail) = match &pack.resource_pack {
+            Some(rp) => (
+                megabytes(rp.size),
+                format!("{} · SHA-1 {}", rp.target, rp.sha1),
+            ),
+            None => (
+                self.t("Ninguno", "None").to_owned(),
+                self.t(
+                    "Este pack no trae resource pack.",
+                    "This pack has no resource pack.",
+                )
+                .to_owned(),
+            ),
+        };
+        let fact = |name: &'static str, value: String| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .px_4()
+                .py_3()
+                .flex()
+                .flex_col()
+                .child(caption(name, MUTED))
+                .child(
+                    div()
+                        .text_size(px(16.))
+                        .line_height(px(22.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(TEXT))
+                        .truncate()
+                        .child(value),
+                )
+        };
+        pixel_panel().flex_none().child(
+            div()
+                .flex()
+                .child(fact("Minecraft", pack.minecraft.clone()))
+                .child(fact("Fabric", pack.fabric.clone()))
+                .child(fact(
+                    self.t("Versión del pack", "Pack version"),
+                    format!("Rev. {}", pack.revision),
+                ))
+                .child(
+                    fact("Resource pack", resource_pack)
+                        .id("fact-resource-pack")
+                        .tooltip(move |_, cx| cx.new(|_| Tooltip(detail.clone())).into()),
+                ),
+        )
+    }
+
+    fn optional_mods(&self, pack: &Pack, cx: &mut Context<Self>) -> Option<Div> {
+        let optionals = pack.optional_mods();
+        if optionals.is_empty() {
+            return None;
+        }
+        let panel = pixel_panel().flex_none().child(panel_heading(
+            self.t("Opcionales", "Optional"),
+            self.t(
+                "Se instalan al volver a entrar",
+                "Installed the next time you play",
+            ),
+        ));
+        Some(
+            optionals
+                .into_iter()
+                .enumerate()
+                .fold(panel, |panel, (index, (entry, meta))| {
+                    let enabled = self.settings.is_optional_enabled(&meta.id, meta.default);
+                    let id = meta.id.clone();
+                    let switch =
+                        pixel_switch(SharedString::from(format!("opt-{}", meta.id)), enabled)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings.set_optional_enabled(&id, !enabled);
+                                this.save_settings();
+                                cx.notify();
+                            }));
+                    panel
+                        .when(index > 0, |panel| panel.child(divider()))
+                        .child(setting_row(
+                            meta.label.clone(),
+                            megabytes(entry.size),
+                            switch,
+                        ))
+                }),
+        )
+    }
+
+    fn installed_mods(&self, pack: &Pack) -> Div {
+        let active = pack.active_mods(&self.settings);
+        let total = active.iter().map(|entry| entry.size).sum();
+        let column = |entries: &[&ModEntry]| {
+            entries.iter().fold(
+                div().flex_1().min_w_0().flex().flex_col().gap_1(),
+                |col, entry| {
+                    col.child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                caption(
+                                    entry
+                                        .name
+                                        .strip_suffix(".jar")
+                                        .unwrap_or(&entry.name)
+                                        .to_owned(),
+                                    TEXT,
+                                )
+                                .flex_1()
+                                .min_w_0()
+                                .truncate(),
+                            )
+                            .child(caption(megabytes(entry.size), SUBTLE).flex_none()),
+                    )
+                },
+            )
+        };
+        let (left, right) = active.split_at(active.len().div_ceil(2));
+        pixel_panel()
+            .flex_none()
+            .child(panel_heading(
+                self.t("Instalados", "Installed"),
+                format!("{} mods · {}", active.len(), megabytes(total)),
+            ))
+            .child(
+                div()
+                    .px_4()
+                    .py_3()
+                    .flex()
+                    .gap_8()
+                    .child(column(left))
+                    .child(column(right)),
+            )
     }
 
     fn news_page(&self, cx: &mut Context<Self>) -> Div {
@@ -2276,256 +2294,198 @@ impl Launcher {
             .and_then(|p| p.changelog.clone())
             .unwrap_or_else(|| {
                 self.t(
-                    "Las notas de cada actualización publicada con Publish-Pack.ps1 aparecerán aquí.",
-                    "Notes for each pack revision published via Publish-Pack.ps1 will appear here.",
+                    "Aquí aparecerán los cambios de cada actualización.",
+                    "The changes of each update will appear here.",
                 )
                 .to_owned()
             });
+        let artwork = self.background.as_ref().map(|path| {
+            div()
+                .relative()
+                .h(px(190.))
+                .w_full()
+                .overflow_hidden()
+                .border_b_1()
+                .border_color(rgb(PIXEL_OUTLINE))
+                .child(
+                    img(path.clone())
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
+        });
 
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
+        let body = page_body("news-page")
+            .child(page_heading(
+                self.t("Novedades", "What's new"),
+                self.t(
+                    "Lo que cambió en la última actualización",
+                    "What changed in the latest update",
+                ),
+            ))
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .bg(rgb(BG_MAIN))
-                    .p_5()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(section_title(
-                        self.t("Notas de la actualización", "Patch Notes"),
-                    ))
-                    .child(
-                        pixel_panel().child(
-                            pixel_box_body()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(rgb(TEXT))
-                                        .child(heading),
-                                )
-                                .child(label(changelog, MUTED)),
-                        ),
-                    ),
-            )
-            .child(self.play_strip(cx))
+                pixel_panel().flex_none().children(artwork).child(
+                    pixel_box_body()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(16.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(TEXT))
+                                .child(heading),
+                        )
+                        .child(label(changelog, 0xc8c8c8)),
+                ),
+            );
+        self.page_with_dock(body, cx)
     }
 
-    fn bridge_selector(&self, cx: &mut Context<Self>) -> Div {
-        let active = self.active_launcher();
-        let mut rows = div().flex().flex_col().gap_2();
-
-        for kind in LauncherKind::ALL {
-            let installed = self.detected.is_installed(kind);
-            let is_active = active == Some(kind);
-            let sub: String = match (kind, installed) {
-                (LauncherKind::Prism, true) => {
-                    let prefix = self.t("1 clic · entra directo", "1-click · direct launch");
-                    if let Some(prism) = &self.detected.prism {
-                        format!("{prefix} · {}", prism.instances_dir().display())
-                    } else {
-                        prefix.to_owned()
-                    }
-                }
-                (LauncherKind::Official, true) => self
-                    .t(
-                        "Perfil aislado · abrir y pulsar Jugar",
-                        "Isolated profile · open and click Play",
-                    )
-                    .to_owned(),
-                (LauncherKind::CurseForge, true) => self
-                    .t(
-                        "Experimental · recomendado usar Prism u Oficial",
-                        "Experimental · Prism or Official recommended",
-                    )
-                    .to_owned(),
-                (_, false) => self.t("No instalado", "Not installed").to_owned(),
-            };
-
-            let path_tip = self
-                .detected
-                .display_path(kind)
-                .unwrap_or_else(|| kind.download_url().to_owned());
-
-            let row_id = SharedString::from(format!("bridge-{kind:?}"));
-            let action_btn = if is_active {
-                pixel_badge(self.t("ACTIVO", "ACTIVE"), GREEN_FACE)
-            } else if installed {
-                pixel_badge(self.t("USAR", "USE"), STONE_FACE)
-            } else {
-                pixel_badge(self.t("INSTALAR", "INSTALL"), 0x2f2f2f)
-            };
-
-            rows = rows.child(
-                div()
-                    .id(row_id)
-                    .cursor_pointer()
-                    .bg(rgb(if is_active { BG_ACTIVE_ROW } else { BG_MAIN }))
-                    .border_1()
-                    .border_color(rgb(if is_active {
-                        ONLINE_DOT
-                    } else {
-                        PIXEL_OUTLINE
-                    }))
-                    .hover(move |s| {
-                        s.bg(rgb(BG_HOVER))
-                            .border_color(rgb(if is_active {
-                                GREEN_BORDER_HOVER
-                            } else {
-                                HAIRLINE_HOVER
-                            }))
-                    })
-                    .tooltip(move |_, cx| cx.new(|_| Tooltip(path_tip.clone())).into())
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_launcher(kind, cx)))
-                    .px_3()
-                    .py_2()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .min_w_0()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .relative()
-                                    .size(px(26.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when(!installed, |el| el.opacity(0.45))
-                                    .child(pixel_icon(kind.icon_asset(), 22.))
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .bottom_0()
-                                            .right_0()
-                                            .child(pixel_dot(if installed {
-                                                ONLINE_DOT
-                                            } else {
-                                                SUBTLE
-                                            })),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::BOLD)
-                                                    .text_color(rgb(if installed {
-                                                        TEXT
-                                                    } else {
-                                                        MUTED
-                                                    }))
-                                                    .child(kind.name()),
-                                            )
-                                            .when(kind.is_recommended(), |el| {
-                                                el.child(pixel_badge(
-                                                    self.t("RECOMENDADO", "RECOMMENDED"),
-                                                    GREEN_FACE,
-                                                ))
-                                            }),
-                                    )
-                                    .child(caption(sub, if installed { MUTED } else { SUBTLE })),
-                            ),
-                    )
-                    .child(action_btn),
-            );
-        }
+    fn bridge_card(&self, kind: LauncherKind, cx: &mut Context<Self>) -> Stateful<Div> {
+        let installed = self.detected.is_installed(kind);
+        let selected = self.active_launcher() == Some(kind);
+        let hint = match (kind, installed) {
+            (_, false) => self.t("No instalado", "Not installed"),
+            (LauncherKind::Prism, true) => {
+                self.t("Un clic y entras directo", "One click and you are in")
+            }
+            (LauncherKind::Official, true) => self.t(
+                "Se abre y pulsas Jugar en su perfil",
+                "Opens; press Play on its profile",
+            ),
+            (LauncherKind::CurseForge, true) => self.t("Experimental", "Experimental"),
+        };
+        let action = if selected {
+            pixel_badge(self.t("EN USO", "IN USE"), GREEN_FACE)
+        } else if installed {
+            pixel_badge(self.t("USAR", "USE"), STONE_FACE)
+        } else {
+            pixel_badge(self.t("INSTALAR", "INSTALL"), STONE_FACE)
+        };
+        let path = self
+            .detected
+            .display_path(kind)
+            .unwrap_or_else(|| kind.download_url().to_owned());
 
         div()
+            .id(SharedString::from(format!("bridge-{kind:?}")))
+            .cursor_pointer()
+            .flex_1()
+            .min_w_0()
+            .p_3()
+            .bg(rgb(if selected { BG_ACTIVE_ROW } else { BG_MAIN }))
+            .border_1()
+            .border_color(rgb(if selected { ONLINE_DOT } else { PIXEL_OUTLINE }))
+            .hover(move |s| {
+                s.bg(rgb(BG_HOVER)).border_color(rgb(if selected {
+                    GREEN_BORDER_HOVER
+                } else {
+                    HAIRLINE_HOVER
+                }))
+            })
+            .tooltip(move |_, cx| cx.new(|_| Tooltip(path.clone())).into())
+            .on_click(cx.listener(move |this, _, _, cx| this.select_launcher(kind, cx)))
             .flex()
             .flex_col()
-            .gap_2()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(pixel_icon(kind.icon_asset(), 24.).when(!installed, |i| i.opacity(0.45)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .line_height(px(18.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(if installed { TEXT } else { MUTED }))
+                                    .truncate()
+                                    .child(kind.name()),
+                            )
+                            .child(caption(hint, if installed { MUTED } else { SUBTLE })),
+                    ),
+            )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(caption(
-                        self.t(
-                            "Launcher puente (requiere al menos 1 instalado)",
-                            "Bridge launcher (requires at least 1 installed)",
-                        ),
-                        MUTED,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                pixel_button(
-                                    "settings-locate-prism",
-                                    self.t("Buscar Prism…", "Locate Prism…"),
-                                    ButtonTone::Stone,
-                                    Some("icons/folder.png"),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.browse_prism_executable(cx);
-                                })),
-                            )
-                            .child(
-                                pixel_button(
-                                    "settings-locate-prism-data",
-                                    self.t("Carpeta Prism…", "Prism data…"),
-                                    ButtonTone::Stone,
-                                    Some("icons/folder.png"),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.browse_prism_data_dir(cx);
-                                })),
-                            )
-                            .child(
-                                pixel_button(
-                                    "settings-redetect",
-                                    self.t("Re-detectar", "Re-detect"),
-                                    ButtonTone::Stone,
-                                    Some("icons/sync.png"),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.redetect_launchers(cx);
-                                })),
-                            ),
-                    ),
+                    .child(action)
+                    .when(kind.is_recommended(), |row| {
+                        row.child(caption(self.t("Recomendado", "Recommended"), ONLINE_DOT))
+                    }),
             )
-            .child(rows)
+    }
+
+    fn bridge_panel(&self, cx: &mut Context<Self>) -> Div {
+        let cards = LauncherKind::ALL
+            .into_iter()
+            .fold(div().flex().gap_3(), |row, kind| {
+                row.child(self.bridge_card(kind, cx))
+            });
+        let tools = div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                pixel_button(
+                    "settings-locate-prism",
+                    self.t("Buscar Prism…", "Locate Prism…"),
+                    ButtonTone::Stone,
+                    Some("icons/folder.png"),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.browse_prism_executable(cx))),
+            )
+            .child(
+                pixel_button(
+                    "settings-locate-prism-data",
+                    self.t("Carpeta de datos de Prism…", "Prism data folder…"),
+                    ButtonTone::Stone,
+                    Some("icons/folder.png"),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.browse_prism_data_dir(cx))),
+            )
+            .child(
+                pixel_button(
+                    "settings-redetect",
+                    self.t("Volver a detectar", "Detect again"),
+                    ButtonTone::Stone,
+                    Some("icons/sync.png"),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.redetect_launchers(cx))),
+            );
+        pixel_panel()
+            .flex_none()
+            .child(panel_heading(
+                self.t("Con qué se abre Minecraft", "What opens Minecraft"),
+                self.t("Necesitas al menos uno", "You need at least one"),
+            ))
+            .child(pixel_box_body().gap_3().child(cards).child(tools))
     }
 
     fn settings_page(&self, cx: &mut Context<Self>) -> Div {
-        let ram_row = RAM_PRESETS_GB
+        let tone = |selected: bool| {
+            if selected {
+                ButtonTone::Green
+            } else {
+                ButtonTone::Stone
+            }
+        };
+        let ram = RAM_PRESETS_GB
             .iter()
-            .fold(div().flex().gap_2().flex_wrap(), |row, &gb| {
-                let selected = self.settings.memory_gb == gb;
+            .fold(div().flex_none().flex().gap_1(), |row, &gb| {
                 row.child(
                     pixel_button(
                         SharedString::from(format!("ram-{gb}")),
                         format!("{gb} GB"),
-                        if selected {
-                            ButtonTone::Green
-                        } else {
-                            ButtonTone::Stone
-                        },
+                        tone(self.settings.memory_gb == gb),
                         None,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2535,325 +2495,124 @@ impl Launcher {
                     })),
                 )
             });
-
-        let lang_row = div()
-            .flex()
-            .gap_2()
-            .child(
-                pixel_button(
-                    "lang-es",
-                    "Español",
-                    if self.lang() == Language::Es {
-                        ButtonTone::Green
-                    } else {
-                        ButtonTone::Stone
+        let language = [
+            (Language::Es, "lang-es", "Español"),
+            (Language::En, "lang-en", "English"),
+        ]
+        .into_iter()
+        .fold(div().flex_none().flex().gap_1(), |row, (lang, id, name)| {
+            row.child(
+                pixel_button(id, name, tone(self.lang() == lang), None).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.settings.language = lang;
+                        this.save_settings();
+                        cx.notify();
                     },
-                    None,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.settings.language = Language::Es;
-                    this.save_settings();
-                    cx.notify();
-                })),
+                )),
             )
-            .child(
-                pixel_button(
-                    "lang-en",
-                    "English",
-                    if self.lang() == Language::En {
-                        ButtonTone::Green
-                    } else {
-                        ButtonTone::Stone
-                    },
-                    None,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.settings.language = Language::En;
-                    this.save_settings();
-                    cx.notify();
-                })),
-            );
-
-        let left = pixel_panel().flex_1().min_w_0().child(
-            pixel_box_body()
-                .gap_4()
-                .child(section_title(self.t("Ajustes", "Settings")))
-                .child(self.bridge_selector(cx))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(caption(
-                            self.t("Memoria RAM de la instancia", "Instance Memory (RAM)"),
-                            MUTED,
-                        ))
-                        .child(ram_row),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_4()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(label(
-                                    self.t("Entrar directo al servidor", "Auto-join server"),
-                                    TEXT,
-                                ))
-                                .child(caption(
-                                    self.t(
-                                        "Conexión automática al abrir desde Prism (-s)",
-                                        "Join the SMP server automatically via Prism (-s)",
-                                    ),
-                                    MUTED,
-                                )),
-                        )
-                        .child(
-                            pixel_button(
-                                "toggle-autoconnect",
-                                if self.settings.auto_connect {
-                                    self.t("Activado", "On")
-                                } else {
-                                    self.t("Desactivado", "Off")
-                                },
-                                if self.settings.auto_connect {
-                                    ButtonTone::Green
-                                } else {
-                                    ButtonTone::Stone
-                                },
-                                None,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.settings.auto_connect = !this.settings.auto_connect;
-                                this.save_settings();
-                                cx.notify();
-                            })),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_4()
-                        .flex_wrap()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .child(caption(self.t("Idioma", "Language"), MUTED))
-                                .child(lang_row),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(
-                                    pixel_button(
-                                        "repair-pack",
-                                        self.t("Verificar y reparar", "Verify & Repair"),
-                                        ButtonTone::Stone,
-                                        Some("icons/sync.png"),
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.sync_only(true, cx);
-                                    })),
-                                )
-                                .child(
-                                    pixel_button(
-                                        "open-log",
-                                        self.t("Último log", "Latest Log"),
-                                        ButtonTone::Stone,
-                                        Some("icons/news.png"),
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_latest_log(cx);
-                                    })),
-                                ),
-                        ),
-                ),
+        });
+        let auto_connect = pixel_switch("toggle-autoconnect", self.settings.auto_connect).on_click(
+            cx.listener(|this, _, _, cx| {
+                this.settings.auto_connect = !this.settings.auto_connect;
+                this.save_settings();
+                cx.notify();
+            }),
         );
-
-        let optionals = self
-            .pack
-            .as_ref()
-            .map(Pack::optional_mods)
-            .unwrap_or_default();
-        let mut opt_body = pixel_box_body()
-            .gap_3()
-            .child(section_title(self.t("Mods opcionales", "Optional Mods")));
-
-        if optionals.is_empty() {
-            opt_body = opt_body.child(caption(
+        let game = pixel_panel()
+            .flex_none()
+            .child(panel_heading(self.t("Juego", "Game"), ""))
+            .child(setting_row(
+                self.t("Memoria RAM", "Memory (RAM)"),
+                self.t("6 GB va bien en la mayoría de PC", "6 GB suits most PCs"),
+                ram,
+            ))
+            .child(divider())
+            .child(setting_row(
+                self.t("Entrar directo al servidor", "Join the server directly"),
                 self.t(
-                    "No hay mods opcionales en el pack actual.",
-                    "No optional mods in the current pack.",
+                    "Al abrir con Prism, saltas el menú de Minecraft",
+                    "With Prism, skips the Minecraft menu",
                 ),
-                MUTED,
+                auto_connect,
+            ))
+            .child(divider())
+            .child(setting_row(
+                self.t("Idioma", "Language"),
+                self.t("Solo de este launcher", "Of this launcher only"),
+                language,
             ));
-        } else {
-            let mut list = div().flex().flex_col().gap_2();
-            for (entry, meta) in optionals {
-                let enabled = self.settings.is_optional_enabled(&meta.id, meta.default);
-                let size_mb = (entry.size as f64 / 1_000_000.0).max(0.1);
-                let id_for_click = meta.id.clone();
-                let next_state = !enabled;
-                list = list.child(
-                    div()
-                        .p_3()
-                        .bg(rgb(BG_MAIN))
-                        .border_2()
-                        .border_color(rgb(PIXEL_OUTLINE))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(label(meta.label.clone(), TEXT))
-                                .child(caption(format!("{size_mb:.1} MB"), SUBTLE)),
-                        )
-                        .child(
-                            pixel_button(
-                                SharedString::from(format!("opt-{}", meta.id)),
-                                if enabled {
-                                    self.t("Sí", "On")
-                                } else {
-                                    self.t("No", "Off")
-                                },
-                                if enabled {
-                                    ButtonTone::Green
-                                } else {
-                                    ButtonTone::Stone
-                                },
-                                None,
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.settings
-                                    .set_optional_enabled(&id_for_click, next_state);
-                                this.save_settings();
-                                cx.notify();
-                            })),
-                        ),
-                );
-            }
-            opt_body = opt_body.child(list);
-        }
 
-        let uninstall_controls = if self.confirm_uninstall {
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(caption(
-                    self.t(
-                        "¿Confirmar? Se borrarán las instancias de Dreamsborne en Prism, Oficial y CurseForge, más este launcher.",
-                        "Confirm? This removes Dreamsborne instances from Prism, Official, and CurseForge, plus this launcher.",
-                    ),
-                    WARN,
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            pixel_button(
-                                "uninstall-confirm",
-                                self.t("Sí, desinstalar", "Yes, uninstall"),
-                                ButtonTone::Danger,
-                                Some("icons/trash.png"),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.uninstall_launcher(cx);
-                            })),
+        let (uninstall_hint, uninstall) = if self.confirm_uninstall {
+            (
+                self.t(
+                    "¿Confirmar? Se borran las instancias de Dreamsborne en Prism, Oficial y CurseForge, y este launcher.",
+                    "Confirm? This removes the Dreamsborne instances from Prism, Official and CurseForge, and this launcher.",
+                ),
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        pixel_button(
+                            "uninstall-confirm",
+                            self.t("Sí, desinstalar", "Yes, uninstall"),
+                            ButtonTone::Danger,
+                            Some("icons/trash.png"),
                         )
-                        .child(
-                            pixel_button(
-                                "uninstall-cancel",
-                                self.t("Cancelar", "Cancel"),
-                                ButtonTone::Stone,
-                                None,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.confirm_uninstall = false;
-                                cx.notify();
-                            })),
-                        ),
-                )
+                        .on_click(cx.listener(|this, _, _, cx| this.uninstall_launcher(cx))),
+                    )
+                    .child(
+                        pixel_button(
+                            "uninstall-cancel",
+                            self.t("Cancelar", "Cancel"),
+                            ButtonTone::Stone,
+                            None,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirm_uninstall = false;
+                            cx.notify();
+                        })),
+                    ),
+            )
         } else {
-            div().child(
-                pixel_button(
-                    "uninstall-request",
-                    self.t("Desinstalar launcher", "Uninstall launcher"),
-                    ButtonTone::Danger,
-                    Some("icons/trash.png"),
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.confirm_uninstall = true;
-                    cx.notify();
-                })),
+            (
+                self.t(
+                    "Borra el launcher, su caché y las instancias de Dreamsborne. No toca tus otros perfiles ni cuentas.",
+                    "Removes the launcher, its cache and the Dreamsborne instances. Leaves other profiles and accounts untouched.",
+                ),
+                div().flex_none().child(
+                    pixel_button(
+                        "uninstall-request",
+                        self.t("Desinstalar…", "Uninstall…"),
+                        ButtonTone::Stone,
+                        Some("icons/trash.png"),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.confirm_uninstall = true;
+                        cx.notify();
+                    })),
+                ),
             )
         };
 
-        let uninstall_panel = pixel_panel().child(
-            pixel_box_body()
-                .gap_2()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(TEXT))
-                        .child(self.t("Desinstalar Dreamsborne", "Uninstall Dreamsborne")),
-                )
-                .child(caption(
-                    self.t(
-                        "Elimina limpiamente este launcher, su caché y las instancias creadas en Prism, Minecraft Launcher y CurseForge. No toca tus otros perfiles ni cuentas.",
-                        "Cleanly removes this launcher, its cache, and the Dreamsborne instances created in Prism, Minecraft Launcher, and CurseForge. Leaves other profiles and accounts untouched.",
-                    ),
-                    MUTED,
-                ))
-                .child(uninstall_controls),
-        );
-
-        let right = div()
-            .w(px(300.))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(pixel_panel().child(opt_body))
-            .child(uninstall_panel);
-
-        div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .id("settings-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .bg(rgb(BG_MAIN))
-                    .p_5()
-                    .flex()
-                    .items_start()
-                    .gap_4()
-                    .child(left)
-                    .child(right),
-            )
-            .child(self.play_strip(cx))
+        let body = page_body("settings-page")
+            .child(page_heading(
+                self.t("Ajustes", "Settings"),
+                self.t("Se guardan solos", "Saved automatically"),
+            ))
+            .child(self.bridge_panel(cx))
+            .child(game)
+            .child(pixel_panel().flex_none().child(setting_row(
+                self.t("Desinstalar Dreamsborne", "Uninstall Dreamsborne"),
+                uninstall_hint,
+                uninstall,
+            )));
+        self.page_with_dock(body, cx)
     }
+}
+
+fn megabytes(bytes: u64) -> String {
+    format!("{:.1} MB", (bytes as f64 / 1_000_000.0).max(0.1))
 }
 
 struct Tooltip(String);
@@ -2870,7 +2629,7 @@ impl Render for Launcher {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.page {
             Page::Play => self.play_page(cx),
-            Page::Installation => self.installation_page(cx),
+            Page::Mods => self.mods_page(cx),
             Page::News => self.news_page(cx),
             Page::Settings => self.settings_page(cx),
         };
@@ -2891,7 +2650,6 @@ impl Render for Launcher {
                     .flex()
                     .flex_col()
                     .when_some(self.top_update_banner(cx), |col, banner| col.child(banner))
-                    .child(self.header(cx))
                     .child(content)
                     .child(
                         div()
