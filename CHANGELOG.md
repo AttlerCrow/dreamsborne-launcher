@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-27
+
+### Added
+
+- Added `2 GB` and `3 GB` RAM presets in Settings (`2, 3, 4, 6, 8, 10, 12 GB`) for 8 GB laptops with integrated graphics.
+
+### Changed
+
+- Lowered default RAM for brand-new installs from `6 GB` to `4 GB` (existing user settings are preserved) and lowered initial JVM heap commitment from `-Xms2G` / `2048 MB` to `-Xms512M` / `512 MB` to prevent Windows native `mmap` out-of-memory crashes (`os_windows.cpp`) on 8 GB systems.
+- Allowed switching between **Dreamsborne SMP** and **Dreamsborne SMP Lite** in the sidebar even while Minecraft is open, with clear feedback explaining that the change will apply after closing and relaunching Minecraft, plus clearer tooltips on locked shader preset controls.
+
 ## [0.3.1] - 2026-12-27
 
 ### Added
@@ -102,7 +113,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PowerShell 5.1 & 7+ compatibility in `scripts/New-Release.ps1` and `scripts/Publish-Pack.ps1`.
 - Default local development server port aligned to standard `127.0.0.1:25565`.
 
-[Unreleased]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.2.3...v0.3.0
 [0.2.3]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.2.2...v0.2.3

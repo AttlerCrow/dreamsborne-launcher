@@ -154,10 +154,9 @@ impl OfficialInstallation {
             &fabric_profile,
         )?;
 
-        let min_gb = (settings.memory_gb / 2).clamp(1, 2);
         let mut java_args = format!(
-            "-Xmx{}G -Xms{}G -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC",
-            settings.memory_gb, min_gb
+            "-Xmx{}G -Xms512M -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC",
+            settings.memory_gb
         );
         let pack_zip_arg = pack_zip_arg_for_java_args(&mc_dir, resource_pack_zip);
         let extra = format_dreamsborne_jvm_args(pack_zip_arg, server, managed_shaderpacks);

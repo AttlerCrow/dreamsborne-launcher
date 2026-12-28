@@ -295,6 +295,14 @@ impl Launcher {
         ) || matches!(self.updates, Updates::Applying)
     }
 
+    fn syncing(&self) -> bool {
+        matches!(self.session, Session::Working(..)) || matches!(self.updates, Updates::Applying)
+    }
+
+    fn game_active(&self) -> bool {
+        matches!(self.session, Session::Launching(_) | Session::Running)
+    }
+
     fn save_settings(&mut self) {
         if let Err(error) = self.settings.save(&self.root) {
             self.session = Session::Failed(format!(
@@ -315,27 +323,30 @@ impl Launcher {
     }
 
     fn select_edition(&mut self, edition: PackEdition, cx: &mut Context<Self>) {
-        if self.busy() {
+        if self.syncing() {
             return;
         }
         let changed = self.settings.edition != edition;
         self.settings.edition = edition;
         if changed {
             let _ = self.settings.save(&self.root);
-            self.session = Session::Notice(match (edition, self.lang()) {
-                (PackEdition::Lite, Language::Es) => {
-                    "Dreamsborne SMP Lite · Sin Dreams Shader (se aplicará al iniciar)".to_owned()
-                }
-                (PackEdition::Lite, Language::En) => {
-                    "Dreamsborne SMP Lite · No Dreams Shader (applies on launch)".to_owned()
-                }
-                (PackEdition::Full, Language::Es) => {
-                    "Dreamsborne SMP · Con Dreams Shader opcional".to_owned()
-                }
-                (PackEdition::Full, Language::En) => {
-                    "Dreamsborne SMP · With optional Dreams Shader".to_owned()
-                }
-            });
+            if !self.game_active() {
+                self.session = Session::Notice(match (edition, self.lang()) {
+                    (PackEdition::Lite, Language::Es) => {
+                        "Dreamsborne SMP Lite · Sin Dreams Shader (se aplicará al iniciar)"
+                            .to_owned()
+                    }
+                    (PackEdition::Lite, Language::En) => {
+                        "Dreamsborne SMP Lite · No Dreams Shader (applies on launch)".to_owned()
+                    }
+                    (PackEdition::Full, Language::Es) => {
+                        "Dreamsborne SMP · Con Dreams Shader opcional".to_owned()
+                    }
+                    (PackEdition::Full, Language::En) => {
+                        "Dreamsborne SMP · With optional Dreams Shader".to_owned()
+                    }
+                });
+            }
         }
         self.refresh_ping(cx);
         self.go(Page::Play, cx);
@@ -1501,11 +1512,34 @@ impl Launcher {
         );
 
         let is_lite = self.settings.edition == PackEdition::Lite;
+        let syncing = self.syncing();
+        let game_active = self.game_active();
         let lite_title = if crate::channel::IS_DEV {
             "Dreamsborne Dev Lite"
         } else {
             "Dreamsborne SMP Lite"
         };
+        let edition_tip: Option<String> = if syncing {
+            Some(
+                self.t(
+                    "Espera a que termine la sincronización para cambiar de edición",
+                    "Wait for the sync to finish before switching edition",
+                )
+                .to_owned(),
+            )
+        } else if game_active {
+            Some(
+                self.t(
+                    "Minecraft está abierto · el cambio se aplicará al cerrarlo y volver a jugar",
+                    "Minecraft is running · the switch will apply after you close and relaunch",
+                )
+                .to_owned(),
+            )
+        } else {
+            None
+        };
+        let smp_tip = edition_tip.clone();
+        let lite_tip = edition_tip;
 
         div()
             .w(px(214.))
@@ -1527,11 +1561,17 @@ impl Launcher {
                 .border_l(px(3.))
                 .border_color(rgb(if !is_lite { GREEN_TOP } else { BG_BAR }))
                 .when(!is_lite, |el| el.bg(rgb(BG_ACTIVE_ROW)))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(BG_HOVER)))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.select_edition(PackEdition::Full, cx);
-                })),
+                .when(syncing, |el| el.opacity(0.55))
+                .when_some(smp_tip, |el, tip| {
+                    el.tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into())
+                })
+                .when(!syncing, |el| {
+                    el.cursor_pointer()
+                        .hover(|s| s.bg(rgb(BG_HOVER)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.select_edition(PackEdition::Full, cx);
+                        }))
+                }),
             )
             .child(
                 sidebar_row(
@@ -1547,11 +1587,17 @@ impl Launcher {
                 .border_l(px(3.))
                 .border_color(rgb(if is_lite { GREEN_TOP } else { BG_BAR }))
                 .when(is_lite, |el| el.bg(rgb(BG_ACTIVE_ROW)))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(BG_HOVER)))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.select_edition(PackEdition::Lite, cx);
-                })),
+                .when(syncing, |el| el.opacity(0.55))
+                .when_some(lite_tip, |el, tip| {
+                    el.tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into())
+                })
+                .when(!syncing, |el| {
+                    el.cursor_pointer()
+                        .hover(|s| s.bg(rgb(BG_HOVER)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.select_edition(PackEdition::Lite, cx);
+                        }))
+                }),
             )
             .child(divider())
             .child(nav)
@@ -1838,14 +1884,27 @@ impl Launcher {
 
     /// Compact shader selector right above the Play dock (or Lite notice when Lite is selected).
     fn shader_bar(&self, cx: &mut Context<Self>) -> Div {
+        let syncing = self.syncing();
+        let game_active = self.game_active();
         if self.settings.edition == PackEdition::Lite {
-            let busy = self.busy();
             let switch_btn = pixel_button(
                 "lite-to-full",
                 self.t("Cambiar a Full", "Switch to Full"),
                 ButtonTone::Stone,
                 None,
             );
+            let sub_text = if game_active {
+                self.t(
+                    "Cierra Minecraft para aplicar el modo Lite al volver a iniciar",
+                    "Close Minecraft to apply Lite mode on next launch",
+                )
+            } else {
+                self.t(
+                    "Sin Dreams Shader ni shaderpacks · Descarga liviana y máximo rendimiento",
+                    "No Dreams Shader or shaderpacks · Lighter download and maximum FPS",
+                )
+            };
+            let sub_color = if game_active { WARN } else { 0xd0d0d0 };
             return div()
                 .flex_none()
                 .mx_5()
@@ -1873,18 +1932,9 @@ impl Launcher {
                                 .text_color(rgb(ONLINE_DOT))
                                 .child("Dreamsborne SMP Lite"),
                         )
-                        .child(
-                            caption(
-                                self.t(
-                                    "Sin Dreams Shader ni shaderpacks · Descarga liviana y máximo rendimiento",
-                                    "No Dreams Shader or shaderpacks · Lighter download and maximum FPS",
-                                ),
-                                0xd0d0d0,
-                            )
-                            .truncate(),
-                        ),
+                        .child(caption(sub_text, sub_color).truncate()),
                 )
-                .child(if busy {
+                .child(if syncing {
                     switch_btn.opacity(0.5)
                 } else {
                     switch_btn.on_click(
@@ -1893,14 +1943,23 @@ impl Launcher {
                 });
         }
         let busy = self.busy();
-        let status_text: SharedString = match &self.shader_state {
-            ShaderState::Preset(preset) => self.shader_preset_summary(*preset).into(),
-            ShaderState::Custom(name) => match self.lang() {
-                Language::Es => format!("Personalizado · {name}"),
-                Language::En => format!("Custom · {name}"),
+        let status_text: SharedString = if game_active {
+            self.t(
+                "Cierra Minecraft para cambiar el preset desde el launcher",
+                "Close Minecraft to change the shader preset from the launcher",
+            )
+            .into()
+        } else {
+            match &self.shader_state {
+                ShaderState::Preset(preset) => self.shader_preset_summary(*preset).into(),
+                ShaderState::Custom(name) => match self.lang() {
+                    Language::Es => format!("Personalizado · {name}"),
+                    Language::En => format!("Custom · {name}"),
+                }
+                .into(),
             }
-            .into(),
         };
+        let status_color = if game_active { WARN } else { 0xd0d0d0 };
 
         let buttons = ShaderPreset::ALL.into_iter().fold(
             div().flex_none().flex().items_center().gap_2(),
@@ -1911,15 +1970,23 @@ impl Launcher {
                 } else {
                     ButtonTone::Stone
                 };
-                let tip = match self.lang() {
-                    Language::Es => format!(
-                        "{} · En el juego: K activa/desactiva, J cambia shaderpacks",
-                        self.shader_preset_summary(preset)
-                    ),
-                    Language::En => format!(
-                        "{} · In-game: K toggles shaders, J opens shaderpacks",
-                        self.shader_preset_summary(preset)
-                    ),
+                let tip = if game_active {
+                    self.t(
+                        "Cierra Minecraft primero para cambiar shaders desde el launcher",
+                        "Close Minecraft first to change shaders from the launcher",
+                    )
+                    .to_owned()
+                } else {
+                    match self.lang() {
+                        Language::Es => format!(
+                            "{} · Puedes cambiarlo también en la pantalla de inicio del juego",
+                            self.shader_preset_summary(preset)
+                        ),
+                        Language::En => format!(
+                            "{} · You can also change it on the in-game title screen",
+                            self.shader_preset_summary(preset)
+                        ),
+                    }
                 };
                 let btn = pixel_button(preset.id(), self.shader_preset_label(preset), tone, None)
                     .tooltip(move |_, cx| cx.new(|_| Tooltip(tip.clone())).into());
@@ -1960,7 +2027,7 @@ impl Launcher {
                             .text_color(rgb(TEXT))
                             .child("Shaders"),
                     )
-                    .child(caption(status_text, 0xd0d0d0).truncate()),
+                    .child(caption(status_text, status_color).truncate()),
             )
             .child(buttons)
     }

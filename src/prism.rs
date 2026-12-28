@@ -746,7 +746,7 @@ fn update_instance_cfg(
     managed_shaderpacks: &[String],
 ) -> Result<()> {
     let cfg_path = instance_dir.join("instance.cfg");
-    let min_mb = ((settings.memory_gb / 2).clamp(1, 2)) * 1024;
+    let min_mb = 512u32;
     let max_mb = settings.memory_gb * 1024;
 
     let mut managed = BTreeMap::<&str, String>::new();

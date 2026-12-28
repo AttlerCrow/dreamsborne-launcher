@@ -14,7 +14,7 @@ use crate::prism::{DEFAULT_INSTANCE_ID, PRISM_DOWNLOAD_URL};
 const FILE: &str = "settings.json";
 pub const MIN_RAM_GB: u32 = 2;
 pub const MAX_RAM_GB: u32 = 16;
-pub const RAM_PRESETS_GB: &[u32] = &[4, 6, 8, 10, 12];
+pub const RAM_PRESETS_GB: &[u32] = &[2, 3, 4, 6, 8, 10, 12];
 
 pub const OFFICIAL_DOWNLOAD_URL: &str = "https://www.minecraft.net/download";
 pub const CURSEFORGE_DOWNLOAD_URL: &str = "https://www.curseforge.com/download/app";
@@ -104,7 +104,7 @@ pub struct Settings {
 }
 
 const fn default_ram_gb() -> u32 {
-    6
+    4
 }
 
 const fn default_auto_connect() -> bool {
@@ -190,7 +190,7 @@ mod tests {
     fn clamps_memory_and_tracks_optional_mod_overrides() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let mut settings = Settings::default();
-        assert_eq!(settings.memory_gb, 6);
+        assert_eq!(settings.memory_gb, 4);
         assert!(settings.auto_connect);
         assert_eq!(settings.preferred_launcher, None);
         assert_eq!(settings.prism_instance, DEFAULT_INSTANCE_ID);
