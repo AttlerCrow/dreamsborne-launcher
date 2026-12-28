@@ -27,6 +27,14 @@ pub enum Language {
     En,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PackEdition {
+    #[default]
+    Full,
+    Lite,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum LauncherKind {
@@ -75,6 +83,8 @@ impl LauncherKind {
 pub struct Settings {
     #[serde(default)]
     pub language: Language,
+    #[serde(default)]
+    pub edition: PackEdition,
     #[serde(default = "default_ram_gb")]
     pub memory_gb: u32,
     #[serde(default = "default_auto_connect")]
@@ -109,6 +119,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             language: Language::Es,
+            edition: PackEdition::Full,
             memory_gb: default_ram_gb(),
             auto_connect: default_auto_connect(),
             preferred_launcher: None,

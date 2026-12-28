@@ -19,7 +19,7 @@ use crate::{
     game::{self, LaunchOutcome, Progress, SyncMode},
     pack::{ModEntry, Pack},
     prism::PRISM_DOWNLOAD_URL,
-    settings::{Language, LauncherKind, RAM_PRESETS_GB, Settings},
+    settings::{Language, LauncherKind, PackEdition, RAM_PRESETS_GB, Settings},
     shaders::{self, ShaderPreset, ShaderState},
     status::{self, ServerStatus},
     update::{self, ReadyUpdate},
@@ -312,6 +312,33 @@ impl Launcher {
         self.shader_state = game::minecraft_dir(&self.root, &self.settings, &self.detected)
             .map(|dir| shaders::read_state(&dir))
             .unwrap_or(ShaderState::Preset(ShaderPreset::Vanilla));
+    }
+
+    fn select_edition(&mut self, edition: PackEdition, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        let changed = self.settings.edition != edition;
+        self.settings.edition = edition;
+        if changed {
+            let _ = self.settings.save(&self.root);
+            self.session = Session::Notice(match (edition, self.lang()) {
+                (PackEdition::Lite, Language::Es) => {
+                    "Dreamsborne SMP Lite · Sin Dreams Shader (se aplicará al iniciar)".to_owned()
+                }
+                (PackEdition::Lite, Language::En) => {
+                    "Dreamsborne SMP Lite · No Dreams Shader (applies on launch)".to_owned()
+                }
+                (PackEdition::Full, Language::Es) => {
+                    "Dreamsborne SMP · Con Dreams Shader opcional".to_owned()
+                }
+                (PackEdition::Full, Language::En) => {
+                    "Dreamsborne SMP · With optional Dreams Shader".to_owned()
+                }
+            });
+        }
+        self.refresh_ping(cx);
+        self.go(Page::Play, cx);
     }
 
     fn select_shader_preset(&mut self, preset: ShaderPreset, cx: &mut Context<Self>) {
@@ -1473,6 +1500,13 @@ impl Launcher {
             },
         );
 
+        let is_lite = self.settings.edition == PackEdition::Lite;
+        let lite_title = if crate::channel::IS_DEV {
+            "Dreamsborne Dev Lite"
+        } else {
+            "Dreamsborne SMP Lite"
+        };
+
         div()
             .w(px(214.))
             .flex_none()
@@ -1488,13 +1522,35 @@ impl Launcher {
                     "icons/smp.png",
                     34.,
                     crate::channel::INSTANCE_DISPLAY_NAME,
-                    state_line(ping_dot, ping_text, MUTED),
+                    state_line(ping_dot, ping_text.clone(), MUTED),
                 )
+                .border_l(px(3.))
+                .border_color(rgb(if !is_lite { GREEN_TOP } else { BG_BAR }))
+                .when(!is_lite, |el| el.bg(rgb(BG_ACTIVE_ROW)))
                 .cursor_pointer()
                 .hover(|s| s.bg(rgb(BG_HOVER)))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.refresh_ping(cx);
-                    this.go(Page::Play, cx);
+                    this.select_edition(PackEdition::Full, cx);
+                })),
+            )
+            .child(
+                sidebar_row(
+                    "server-smp-lite",
+                    "icons/smp.png",
+                    28.,
+                    lite_title,
+                    caption(
+                        self.t("Sin shader · Máx. FPS", "No shaders · Max FPS"),
+                        if is_lite { ONLINE_DOT } else { MUTED },
+                    ),
+                )
+                .border_l(px(3.))
+                .border_color(rgb(if is_lite { GREEN_TOP } else { BG_BAR }))
+                .when(is_lite, |el| el.bg(rgb(BG_ACTIVE_ROW)))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(BG_HOVER)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.select_edition(PackEdition::Lite, cx);
                 })),
             )
             .child(divider())
@@ -1780,8 +1836,62 @@ impl Launcher {
         .child(self.dock(PANEL_ALPHA, cx))
     }
 
-    /// Compact shader selector right above the Play dock.
+    /// Compact shader selector right above the Play dock (or Lite notice when Lite is selected).
     fn shader_bar(&self, cx: &mut Context<Self>) -> Div {
+        if self.settings.edition == PackEdition::Lite {
+            let busy = self.busy();
+            let switch_btn = pixel_button(
+                "lite-to-full",
+                self.t("Cambiar a Full", "Switch to Full"),
+                ButtonTone::Stone,
+                None,
+            );
+            return div()
+                .flex_none()
+                .mx_5()
+                .mb_3()
+                .px_3()
+                .py_2()
+                .bg(rgba((BG_DEEP << 8) | PANEL_ALPHA))
+                .border_1()
+                .border_color(rgb(PIXEL_OUTLINE))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_xs()
+                                .line_height(px(16.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(ONLINE_DOT))
+                                .child("Dreamsborne SMP Lite"),
+                        )
+                        .child(
+                            caption(
+                                self.t(
+                                    "Sin Dreams Shader ni shaderpacks · Descarga liviana y máximo rendimiento",
+                                    "No Dreams Shader or shaderpacks · Lighter download and maximum FPS",
+                                ),
+                                0xd0d0d0,
+                            )
+                            .truncate(),
+                        ),
+                )
+                .child(if busy {
+                    switch_btn.opacity(0.5)
+                } else {
+                    switch_btn.on_click(
+                        cx.listener(|this, _, _, cx| this.select_edition(PackEdition::Full, cx)),
+                    )
+                });
+        }
         let busy = self.busy();
         let status_text: SharedString = match &self.shader_state {
             ShaderState::Preset(preset) => self.shader_preset_summary(*preset).into(),

@@ -159,7 +159,8 @@ impl OfficialInstallation {
             "-Xmx{}G -Xms{}G -XX:+UnlockExperimentalVMOptions -XX:+UseG1GC",
             settings.memory_gb, min_gb
         );
-        let extra = format_dreamsborne_jvm_args(resource_pack_zip, server, managed_shaderpacks);
+        let pack_zip_arg = pack_zip_arg_for_java_args(&mc_dir, resource_pack_zip);
+        let extra = format_dreamsborne_jvm_args(pack_zip_arg, server, managed_shaderpacks);
         if !extra.is_empty() {
             java_args.push(' ');
             java_args.push_str(&extra);
@@ -988,7 +989,8 @@ fn build_curseforge_instance_entry(
         .and_then(Value::as_u64)
         .unwrap_or(0);
 
-    let java_args = format_dreamsborne_jvm_args(resource_pack_zip, server, managed_shaderpacks);
+    let pack_zip_arg = pack_zip_arg_for_java_args(instance_dir, resource_pack_zip);
+    let java_args = format_dreamsborne_jvm_args(pack_zip_arg, server, managed_shaderpacks);
     let java_args_val = if java_args.is_empty() {
         Value::Null
     } else {
@@ -1125,6 +1127,27 @@ fn normalize_path_key(raw: &str) -> String {
         .replace('\\', "/")
         .trim_end_matches('/')
         .to_ascii_lowercase()
+}
+
+/// Official Minecraft Launcher (and CurseForge, which delegates to it) keeps literal `"` quotes
+/// inside `javaArgs` tokens when spawning `javaw.exe`, turning `"-Ddreamsborne.packZip=..."`
+/// into an unresolvable main class (`Exit code 1`). `dreams-core`'s `ManagedServerPack` already
+/// loads `<gameDir>/dreamsborne-pack/server-pack.zip` natively without `-Ddreamsborne.packZip`,
+/// so omit the flag whenever the pack lives at that default location or its path has whitespace.
+fn pack_zip_arg_for_java_args<'a>(
+    game_dir: &Path,
+    resource_pack_zip: Option<&'a Path>,
+) -> Option<&'a Path> {
+    let rp = resource_pack_zip?;
+    let default_rp = game_dir.join("dreamsborne-pack").join("server-pack.zip");
+    if normalize_path_key(&rp.to_string_lossy()) == normalize_path_key(&default_rp.to_string_lossy())
+    {
+        return None;
+    }
+    if rp.to_string_lossy().chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(rp)
 }
 
 pub fn load_fabric_profile_json(root: &Path, minecraft: &str, fabric: &str) -> Result<Value> {
@@ -1287,7 +1310,7 @@ mod tests {
     #[test]
     fn official_profile_upsert_and_uninstall_preserve_user_profiles() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let root = dir.path().join("launcher");
+        let root = dir.path().join("Dreamsborne SMP Launcher");
         let dot_mc = dir.path().join(".minecraft");
         fs::create_dir_all(&dot_mc)?;
         seed_cached_fabric_profile(&root, "26.3", "0.20.0")?;
@@ -1345,11 +1368,17 @@ mod tests {
                 .unwrap_or_default()
                 .starts_with("data:image/png;base64,")
         );
+        let java_args = parsed["profiles"][OFFICIAL_PROFILE_KEY]["javaArgs"]
+            .as_str()
+            .unwrap();
+        assert!(java_args.contains("-Ddreamsborne.server=play.dreamsborne.example:25565"));
         assert!(
-            parsed["profiles"][OFFICIAL_PROFILE_KEY]["javaArgs"]
-                .as_str()
-                .unwrap()
-                .contains("-Ddreamsborne.server=play.dreamsborne.example:25565")
+            !java_args.contains('"'),
+            "Official launcher javaArgs must never contain quoted tokens (causes Exit Code 1): {java_args}"
+        );
+        assert!(
+            !java_args.contains("-Ddreamsborne.packZip="),
+            "Default dreamsborne-pack/server-pack.zip is discovered by dreams-core natively: {java_args}"
         );
 
         assert!(official.remove_instance(&root, "Dreamsborne-SMP")?);

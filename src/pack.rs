@@ -211,9 +211,16 @@ impl Pack {
     pub fn active_mods(&self, settings: &Settings) -> Vec<&ModEntry> {
         self.mods
             .iter()
-            .filter(|entry| match &entry.optional {
-                None => true,
-                Some(meta) => settings.is_optional_enabled(&meta.id, meta.default),
+            .filter(|entry| {
+                if settings.edition == crate::settings::PackEdition::Lite
+                    && is_shader_mod(&entry.name)
+                {
+                    return false;
+                }
+                match &entry.optional {
+                    None => true,
+                    Some(meta) => settings.is_optional_enabled(&meta.id, meta.default),
+                }
             })
             .collect()
     }
@@ -396,8 +403,17 @@ impl Pack {
         let token = manifest_token();
         let bearer = origin.as_ref().zip(token.as_deref());
 
+        let active_files: Vec<&ExtraFile> = self
+            .files
+            .iter()
+            .filter(|extra| {
+                !(settings.edition == crate::settings::PackEdition::Lite
+                    && is_shader_file(&extra.path))
+            })
+            .collect();
+
         let total =
-            active_mods.len() + usize::from(self.resource_pack.is_some()) + self.files.len();
+            active_mods.len() + usize::from(self.resource_pack.is_some()) + active_files.len();
         let mut step = 0usize;
 
         for entry in &active_mods {
@@ -447,7 +463,7 @@ impl Pack {
             resource_pack_zip = Some(target);
         }
 
-        for extra in &self.files {
+        for extra in &active_files {
             step += 1;
             progress(step, total, &extra.path);
             let rel = validate_relative_path(&extra.path, ALLOWED_EXTRA_ROOTS)?;
@@ -513,6 +529,16 @@ impl Pack {
 
         Ok(InstalledPack { resource_pack_zip })
     }
+}
+
+fn is_shader_mod(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("dreams-shader") || lower.starts_with("dreams_shader")
+}
+
+fn is_shader_file(path: &str) -> bool {
+    let lower = path.replace('\\', "/").to_ascii_lowercase();
+    lower.starts_with("shaderpacks/") || lower.starts_with("config/dreams-shaderpacks/")
 }
 
 /// Atomically writes `<minecraft_dir>/dreamsborne-pack/client-state.json` so `dreams-core`
@@ -1145,5 +1171,28 @@ mod tests {
                 "Dreamsborne-Dawn.zip".to_owned(),
             ]
         );
+    }
+
+    #[test]
+    fn lite_edition_excludes_shader_mod_and_shaderpack_files() {
+        let mut pack = sample_pack();
+        pack.mods.push(ModEntry {
+            name: "dreams-shader-0.1.0+mc26.4.jar".into(),
+            size: 1024,
+            sha256: "e".repeat(64),
+            url: "https://cdn.dreamsborne.example/blobs/shader.jar".into(),
+            optional: None,
+        });
+
+        let mut settings = Settings::default();
+        assert_eq!(pack.active_mods(&settings).len(), 2);
+
+        settings.edition = crate::settings::PackEdition::Lite;
+        let lite_mods = pack.active_mods(&settings);
+        assert_eq!(lite_mods.len(), 1);
+        assert_eq!(lite_mods[0].name, "dreams-core-0.2.0.jar");
+        assert!(is_shader_file("shaderpacks/Dreamsborne-Default.zip"));
+        assert!(is_shader_file("config/dreams-shaderpacks/managed.json"));
+        assert!(!is_shader_file("dreamsborne-pack/background.png"));
     }
 }

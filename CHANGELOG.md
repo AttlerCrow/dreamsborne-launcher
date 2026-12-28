@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-27
+
+### Added
+
+- **Dreamsborne SMP Lite** selectable directly in the left sidebar alongside **Dreamsborne SMP**. Selecting Lite skips installing `dreams-shader` and `shaderpacks/` (and removes them when switching from Full), saving ~136 MB and maximizing FPS on low-end laptops while keeping the server resource pack and all core gameplay mods.
+
+### Changed
+
+- Low shader preset (`Dreamsborne-Default`) now also disables outlines (`dungeonsEdges`) and sun rays (`sunShafts`, `solarRays`) in addition to shadows.
+- `scripts/Publish-Pack.ps1` automatically invokes `Build-ManualZip.ps1` when present in `-OutDir` so manual modpack `.zip` archives stay synchronized with published pack revisions.
+
+### Fixed
+
+- Fixed **Exit Code 1** (`ClassNotFoundException`) when launching through the **Official Minecraft Launcher** (or CurseForge with spaces in the instance path). Official Minecraft Launcher preserves literal `"` quotes inside `javaArgs`, which previously broke quoted `"-Ddreamsborne.packZip=..."` paths inside `Dreamsborne SMP Launcher`. The launcher now omits `-Ddreamsborne.packZip` when the resource pack is at the default `dreamsborne-pack/server-pack.zip` path (discovered natively by `dreams-core`) or contains whitespace.
+
 ## [0.3.0] - 2026-12-27
 
 ### Added
@@ -87,7 +102,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PowerShell 5.1 & 7+ compatibility in `scripts/New-Release.ps1` and `scripts/Publish-Pack.ps1`.
 - Default local development server port aligned to standard `127.0.0.1:25565`.
 
-[Unreleased]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.2.3...v0.3.0
 [0.2.3]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/AttlerCrow/dreamsborne-launcher/compare/v0.2.1...v0.2.2

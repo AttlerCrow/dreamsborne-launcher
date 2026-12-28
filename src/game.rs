@@ -248,18 +248,23 @@ pub fn sync_instance(
         pack_sha1,
     )?;
     crate::pack::ensure_default_minecraft_options(&minecraft_dir)?;
-    if let Some(preset) = shader_preset {
-        crate::shaders::apply_preset(&minecraft_dir, preset)?;
-    } else {
-        crate::shaders::ensure_default_disabled(&minecraft_dir)?;
+    if settings.edition == crate::settings::PackEdition::Full {
+        if let Some(preset) = shader_preset {
+            crate::shaders::apply_preset(&minecraft_dir, preset)?;
+        } else {
+            crate::shaders::ensure_default_disabled(&minecraft_dir)?;
+        }
     }
 
     let server_addr = effective_server(pack.as_ref());
     validate_server_addr(&server_addr)?;
-    let managed_shaderpacks = pack
-        .as_ref()
-        .map(Pack::managed_shaderpacks)
-        .unwrap_or_default();
+    let managed_shaderpacks = if settings.edition == crate::settings::PackEdition::Lite {
+        Vec::new()
+    } else {
+        pack.as_ref()
+            .map(Pack::managed_shaderpacks)
+            .unwrap_or_default()
+    };
 
     report(Progress::Working(
         format!("Configurando instancia {instance_id} en {}…", kind.name()),
