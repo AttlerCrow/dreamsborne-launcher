@@ -39,7 +39,7 @@ pub enum LaunchOutcome {
 
 type Report = Arc<dyn Fn(Progress) + Send + Sync>;
 
-const DEFAULT_MINECRAFT: &str = "26.4";
+const DEFAULT_MINECRAFT: &str = "26.4.1";
 const DEFAULT_FABRIC: &str = "0.20.1";
 const INSTANCE_DISPLAY_NAME: &str = channel::INSTANCE_DISPLAY_NAME;
 
